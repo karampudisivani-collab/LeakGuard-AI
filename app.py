@@ -1,9 +1,17 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
-from sklearn.ensemble import IsolationForest
+from pathlib import Path
+from vendor_engine import render_vendor_intelligence
+
+from file_processor import extract_uploaded_file
+from analysis_engine import analyze_dataframe
+
+
+# --------------------------------------------------
+# PAGE CONFIG
+# --------------------------------------------------
 
 st.set_page_config(
     page_title="LeakGuard AI",
@@ -12,384 +20,594 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# ---------- Styling ----------
+
+# --------------------------------------------------
+# DESIGN
+# --------------------------------------------------
+
 st.markdown("""
 <style>
-    .main {background: #0b0f14;}
-    .block-container {padding-top: 2rem; padding-bottom: 3rem;}
+    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+
+    html, body, [class*="css"] {
+        font-family: 'DM Sans', sans-serif;
+    }
+
+    .stApp {
+        background: #0b1120;
+        color: #e5eaf3;
+    }
+
+    [data-testid="stSidebar"] {
+        background: #101a2c;
+        border-right: 1px solid #24334b;
+    }
+
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+        max-width: 1450px;
+    }
+
     .hero {
-        padding: 1.4rem 1.6rem;
-        border: 1px solid #2a3340;
+        background: linear-gradient(120deg, #172642, #111a30);
+        border: 1px solid #2b4268;
         border-radius: 18px;
-        background: linear-gradient(135deg,#111823,#0c1118);
-        margin-bottom: 1rem;
+        padding: 28px 32px;
+        margin-bottom: 25px;
     }
-    .hero h1 {margin:0; font-size: 2.35rem;}
-    .hero p {color:#9aa7b5; margin:.45rem 0 0;}
-    .risk-card {
-        padding: 1rem;
-        border-radius: 14px;
-        border: 1px solid #2a3340;
-        background:#111720;
-        margin-bottom:.7rem;
+
+    .hero h1 {
+        color: #f4f7ff;
+        font-size: 2.2rem;
+        margin-bottom: 5px;
     }
-    .risk-high {border-left: 5px solid #ff9f43;}
-    .risk-critical {border-left: 5px solid #ff4d4d;}
-    .small {color:#9aa7b5;font-size:.88rem;}
-    .metric-label {color:#9aa7b5;font-size:.9rem;}
-    .metric-value {font-size:1.75rem;font-weight:700;}
-    .pill {
-        display:inline-block;padding:.22rem .55rem;border-radius:99px;
-        font-size:.78rem;font-weight:700;background:#26303c;
+
+    .hero p {
+        color: #a9bad5;
+        margin: 0;
+        font-size: 1rem;
+    }
+
+    .section-label {
+        color: #91a9ce;
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+    }
+
+    div[data-testid="stMetric"] {
+        background: #131f33;
+        border: 1px solid #263954;
+        padding: 17px;
+        border-radius: 13px;
+    }
+
+    div[data-testid="stMetricLabel"] {
+        color: #9eb0ca;
+    }
+
+    div[data-testid="stMetricValue"] {
+        color: #f1f5ff;
+    }
+
+    .upload-panel {
+        background: #111d31;
+        border: 1px solid #2b4268;
+        padding: 22px;
+        border-radius: 16px;
+    }
+
+    div[data-testid="stFileUploader"] {
+        background: #111d31;
+        border: 1px dashed #45618c;
+        border-radius: 12px;
+        padding: 15px;
+    }
+
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 18px;
+        border-bottom: 1px solid #263954;
+    }
+
+    .stTabs [data-baseweb="tab"] {
+        color: #9eb0ca;
+    }
+
+    .stTabs [aria-selected="true"] {
+        color: #8eb8ff !important;
+    }
+
+    .stAlert {
+        border-radius: 12px;
+    }
+
+    h1, h2, h3 {
+        color: #f1f5ff;
+    }
+
+    [data-testid="stDataFrame"] {
+        border: 1px solid #263954;
+        border-radius: 10px;
+    }
+
+    footer {
+        visibility: hidden;
     }
 </style>
 """, unsafe_allow_html=True)
 
-def money(x):
-    return f"₹{float(x):,.0f}"
 
-@st.cache_data
-def load_demo():
-    tx = pd.read_csv("sample_transactions.csv")
-    inv = pd.read_csv("sample_inventory.csv")
-    return tx, inv
+# --------------------------------------------------
+# HELPERS
+# --------------------------------------------------
 
-# ---------- Sidebar ----------
-with st.sidebar:
-    st.markdown("## 🛡️ LeakGuard AI")
-    st.caption("Business leakage intelligence")
+def normalise_name(value):
+    return (
+        str(value)
+        .strip()
+        .lower()
+        .replace(" ", "_")
+        .replace("-", "_")
+    )
+
+
+def prepare_dataframe(df):
+    df = df.copy()
+    df.columns = [normalise_name(c) for c in df.columns]
+
+    for col in df.columns:
+        if df[col].dtype == "object":
+            cleaned = (
+                df[col].astype(str)
+                .str.replace(",", "", regex=False)
+                .str.replace("₹", "", regex=False)
+                .str.strip()
+            )
+
+            converted = pd.to_numeric(cleaned, errors="coerce")
+
+            if converted.notna().mean() >= 0.85:
+                df[col] = converted
+
+    return df
+
+
+def detect_dataset_type(df):
+    columns = set(df.columns)
+
+    transaction_signals = {
+        "transaction_id",
+        "vendor_id",
+        "vendor_name",
+        "supplier_id",
+        "supplier_name",
+        "invoice_id",
+        "invoice_number",
+        "unit_price",
+        "total_amount",
+        "quantity"
+    }
+
+    inventory_signals = {
+        "opening_stock",
+        "purchased_quantity",
+        "received_quantity",
+        "sold_quantity",
+        "closing_stock"
+    }
+
+    transaction_score = len(columns & transaction_signals)
+    inventory_score = len(columns & inventory_signals)
+
+    if transaction_score >= 4 and {
+        "quantity", "unit_price", "total_amount"
+    }.issubset(columns):
+        return "Financial Transactions"
+
+    if inventory_score >= 3:
+        return "Inventory Data"
+
+    return "General Dataset"
+
+
+def money(value):
+    return f"₹{value:,.2f}"
+
+
+def render_overview(df, dataset_type):
+    report = analyze_dataframe(df)
+
+    if "error" in report:
+        st.warning(report["error"])
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric("Total records", f"{len(df):,}")
+    c2.metric("Columns", f"{len(df.columns):,}")
+    c3.metric("Missing values", f"{df.isna().sum().sum():,}")
+    c4.metric("Duplicate rows", f"{df.duplicated().sum():,}")
+
     st.divider()
-    st.markdown("### Detection controls")
-    price_threshold = st.slider("Price anomaly threshold (%)", 10, 60, 20)
-    qty_threshold = st.slider("Quantity anomaly threshold (%)", 25, 150, 50)
-    ml_weight = st.slider("ML anomaly weight", 5, 30, 15)
-    st.divider()
-    st.markdown("**Prototype note**")
-    st.caption("Risk signals support human review. They are not proof of fraud.")
 
-# ---------- Upload ----------
+    st.subheader("Key findings")
+
+    findings = report.get("insights", [])
+
+    if findings:
+        for finding in findings[:5]:
+            st.write("•", finding)
+    else:
+        st.info("No major patterns identified.")
+
+    st.divider()
+
+    numeric_columns = report.get("numeric", [])
+
+    if numeric_columns:
+        st.subheader("Numerical analysis")
+
+        selected = st.selectbox(
+            "Choose a metric",
+            numeric_columns,
+            key="overview_numeric"
+        )
+
+        left, right = st.columns([1.5, 1])
+
+        with left:
+            fig = px.histogram(
+                df,
+                x=selected,
+                marginal="box",
+                title=f"Distribution of {selected}"
+            )
+            fig.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="#111d31",
+                plot_bgcolor="#111d31"
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        with right:
+            stats = report.get("statistics", {}).get(selected)
+
+            if stats:
+                st.markdown("#### Statistical summary")
+                st.dataframe(
+                    pd.DataFrame(
+                        stats.items(),
+                        columns=["Measure", "Value"]
+                    ),
+                    hide_index=True,
+                    use_container_width=True
+                )
+
+    if report.get("correlations") is not None:
+        st.subheader("Relationships between variables")
+
+        fig = px.imshow(
+            report["correlations"],
+            text_auto=".2f",
+            aspect="auto",
+            title="Correlation heatmap"
+        )
+
+        fig.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="#111d31",
+            plot_bgcolor="#111d31"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    if report.get("outliers"):
+        st.subheader("Potential statistical outliers")
+
+        outlier_df = pd.DataFrame(report["outliers"]).T
+        outlier_df.index.name = "Column"
+
+        st.dataframe(outlier_df, use_container_width=True)
+
+
+def render_overview(df, dataset_type):
+    st.subheader("Suspicious patterns to review")
+    st.write(
+        "These are records that look unusual or incomplete. "
+        "They are worth checking, but they are not automatically errors or fraud."
+    )
+
+    findings = []
+
+    # Missing information: one clear summary row per affected column
+    for col in df.columns:
+        missing_count = int(df[col].isna().sum())
+        if missing_count:
+            findings.append({
+                "Pattern": "Missing information",
+                "Where": col,
+                "Value": f"{missing_count} blank cells",
+                "Why it was flagged": "Some records are missing information in this column."
+            })
+
+    # Exact repeated rows
+    duplicate_mask = df.duplicated(keep=False)
+    duplicate_rows = df.index[duplicate_mask].tolist()
+
+    if duplicate_rows:
+        findings.append({
+            "Pattern": "Repeated records",
+            "Where": "Whole row",
+            "Value": f"{len(duplicate_rows)} rows",
+            "Why it was flagged": "These rows exactly match another row. Check whether they were entered twice."
+        })
+
+    # Unusually high or low numeric values, using the IQR rule
+    numeric_cols = df.select_dtypes(include="number").columns
+
+    for col in numeric_cols:
+        values = df[col].dropna()
+
+        if len(values) < 8 or values.nunique() < 2:
+            continue
+
+        q1 = values.quantile(0.25)
+        q3 = values.quantile(0.75)
+        spread = q3 - q1
+
+        if spread == 0:
+            continue
+
+        lower_limit = q1 - 1.5 * spread
+        upper_limit = q3 + 1.5 * spread
+
+        outliers = df[(df[col] < lower_limit) | (df[col] > upper_limit)]
+
+        for row_index, value in outliers[col].items():
+            findings.append({
+                "Pattern": "Unusual value",
+                "Where": f"{col} — row {row_index + 2}",
+                "Value": value,
+                "Why it was flagged": "This number is far from the other values in this column. Check whether it is correct or reflects a real event."
+            })
+
+    if findings:
+        result_df = pd.DataFrame(findings)
+
+        # Avoid overwhelming the screen with a huge table
+        st.dataframe(
+            result_df.head(100),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        if len(result_df) > 100:
+            st.caption("Showing the first 100 findings. Download the data to review the rest.")
+    else:
+        st.success("No missing values, exact repeated rows, or unusual numeric values were found by these checks.")
+
+    st.caption(
+        "Note: columns named 'unnamed' need proper headers before LeakGuard can explain "
+        "what their values represent. The app keeps those names visible rather than guessing."
+    )
+
+
+# --------------------------------------------------
+# HEADER
+# --------------------------------------------------
+
 st.markdown("""
 <div class="hero">
-<h1>🛡️ LeakGuard AI</h1>
-<p>Detect • Explain • Prioritize potential business leakage</p>
+    <div class="section-label">INTELLIGENCE PLATFORM</div>
+    <h1>🛡️ LeakGuard AI</h1>
+    <p>
+        Turn raw business data into clear findings.
+        Detect unusual patterns, investigate potential leakage,
+        and understand your data.
+    </p>
 </div>
 """, unsafe_allow_html=True)
 
-u1, u2 = st.columns(2)
-with u1:
-    uploaded = st.file_uploader("📤 Upload transaction CSV", type=["csv"])
-with u2:
-    inv_uploaded = st.file_uploader("📦 Upload inventory CSV", type=["csv"])
 
-# Start completely empty. Demo data is loaded only when the user explicitly clicks
-# the Demo Mode button.
-demo_inv = None
-use_demo = st.sidebar.button("🎬 Load Demo Data", use_container_width=True)
-st.sidebar.caption("The app starts empty. Use Demo Mode only when you want to test the sample business data.")
+# --------------------------------------------------
+# SINGLE UPLOAD
+# --------------------------------------------------
 
-if uploaded:
-    tx = pd.read_csv(uploaded)
-elif use_demo:
-    tx, demo_inv = load_demo()
-else:
-    st.info("👋 Welcome to LeakGuard AI. Upload transaction data to begin, or choose **🎬 Load Demo Data** in the sidebar to explore the prototype.")
-    st.stop()
-
-if inv_uploaded:
-    inv = pd.read_csv(inv_uploaded)
-elif use_demo and demo_inv is not None:
-    inv = demo_inv
-else:
-    inv = pd.DataFrame()
-
-required = {"transaction_id","vendor_id","vendor_name","product_id","quantity","unit_price","total_amount"}
-missing = required - set(tx.columns)
-if missing:
-    st.error("Missing transaction columns: " + ", ".join(sorted(missing)))
-    st.stop()
-
-# ---------- Detection engine ----------
-tx = tx.copy()
-tx["date"] = pd.to_datetime(tx.get("date"), errors="coerce")
-
-stats = tx.groupby("product_id").agg(
-    avg_price=("unit_price","mean"),
-    median_price=("unit_price","median"),
-    avg_qty=("quantity","mean")
-).reset_index()
-
-tx = tx.merge(stats, on="product_id", how="left")
-tx["price_variance_pct"] = ((tx["unit_price"]-tx["median_price"]) / tx["median_price"] * 100).replace([np.inf,-np.inf],0).fillna(0)
-tx["qty_variance_pct"] = ((tx["quantity"]-tx["avg_qty"]) / tx["avg_qty"] * 100).replace([np.inf,-np.inf],0).fillna(0)
-
-# Duplicate patterns
-dup_cols = ["vendor_id","product_id","quantity","unit_price","total_amount"]
-tx["duplicate_flag"] = tx.duplicated(subset=dup_cols, keep=False)
-
-# ML
-features = tx[["quantity","unit_price","total_amount","price_variance_pct","qty_variance_pct"]].replace([np.inf,-np.inf],0).fillna(0)
-if len(tx) >= 30:
-    model = IsolationForest(contamination=0.08, random_state=42)
-    tx["ml_flag"] = model.fit_predict(features) == -1
-else:
-    tx["ml_flag"] = False
-
-# More demo-friendly, evidence-based score
-def score_row(r):
-    score = 0
-    reasons = []
-    exposure = 0.0
-
-    if r["duplicate_flag"]:
-        score += 40
-        reasons.append("Possible duplicate transaction")
-        exposure += float(r["total_amount"])
-
-    if r["price_variance_pct"] > price_threshold:
-        score += 35
-        reasons.append(f"Price is {r['price_variance_pct']:.0f}% above product baseline")
-        exposure += max(0, float(r["unit_price"]-r["median_price"]) * float(r["quantity"]))
-
-    if r["qty_variance_pct"] > qty_threshold:
-        score += 15
-        reasons.append(f"Quantity is {r['qty_variance_pct']:.0f}% above normal")
-        exposure += float(r["total_amount"]) * 0.10
-
-    if r["ml_flag"]:
-        score += ml_weight
-        reasons.append("ML model identified an unusual transaction pattern")
-
-    # Severity boost for combinations
-    if r["duplicate_flag"] and r["price_variance_pct"] > price_threshold:
-        score += 12
-        reasons.append("Duplicate + abnormal pricing combination increases review priority")
-
-    if r["price_variance_pct"] > 40:
-        score += 8
-        reasons.append("Severe price deviation")
-
-    return min(int(score),100), reasons, max(exposure, float(r["total_amount"])*0.05)
-
-results = tx.apply(score_row, axis=1, result_type="expand")
-tx["risk_score"] = results[0]
-tx["reasons"] = results[1]
-tx["potential_exposure"] = results[2]
-tx["risk_level"] = pd.cut(
-    tx["risk_score"], [-1,30,60,80,101],
-    labels=["Low","Medium","High","Critical"]
+st.markdown("### Upload your data")
+st.caption(
+    "Supported formats: CSV, Excel workbook (XLSX), and PDF. "
+    "Upload a file to begin."
 )
 
-# ---------- Inventory ----------
-inv_issues = pd.DataFrame()
-if not inv.empty:
-    required_inv = {"product_id","opening_stock","purchased_quantity","received_quantity","sold_quantity","closing_stock"}
-    if required_inv.issubset(inv.columns):
-        inv = inv.copy()
-        wastage = inv["wastage"] if "wastage" in inv.columns else 0
-        inv["receipt_gap"] = inv["purchased_quantity"] - inv["received_quantity"]
-        inv["expected_closing"] = inv["opening_stock"] + inv["received_quantity"] - inv["sold_quantity"] - wastage
-        inv["stock_gap"] = inv["expected_closing"] - inv["closing_stock"]
-        inv_issues = inv[(inv["receipt_gap"] > 0) | (inv["stock_gap"] > 0)].copy()
+uploaded_file = st.file_uploader(
+    "Choose a file",
+    type=["csv", "xlsx", "pdf"],
+    accept_multiple_files=False,
+    key="main_upload"
+)
 
-# Estimate inventory exposure using product median price
-price_map = tx.groupby("product_id")["median_price"].mean()
-if not inv_issues.empty:
-    inv_issues["estimated_leakage"] = inv_issues["receipt_gap"].clip(lower=0) * inv_issues["product_id"].map(price_map).fillna(0)
-else:
-    inv_issues["estimated_leakage"] = pd.Series(dtype=float)
 
-high_cases = tx[tx["risk_score"] >= 61]
-medium_cases = tx[(tx["risk_score"] >= 31) & (tx["risk_score"] < 61)]
-
-transaction_exposure = float(high_cases["potential_exposure"].sum())
-inventory_exposure = float(inv_issues["estimated_leakage"].sum()) if not inv_issues.empty else 0
-potential_leakage = transaction_exposure + inventory_exposure
-
-# ---------- KPI row ----------
-k1,k2,k3,k4,k5 = st.columns(5)
-k1.metric("💰 Potential Leakage", money(potential_leakage))
-k2.metric("📊 Transactions", f"{len(tx):,}")
-k3.metric("🔴 High/Critical", f"{len(high_cases):,}")
-k4.metric("🟡 Medium", f"{len(medium_cases):,}")
-k5.metric("📦 Inventory Issues", f"{len(inv_issues):,}")
-
-st.divider()
-
-# ---------- Charts ----------
-left, right = st.columns(2)
-
-with left:
-    st.subheader("Leakage risk distribution")
-    counts = tx["risk_level"].value_counts().reindex(["Low","Medium","High","Critical"]).fillna(0).reset_index()
-    counts.columns = ["Risk Level","Cases"]
-    fig = px.bar(counts, x="Risk Level", y="Cases", text="Cases")
-    fig.update_layout(height=300, margin=dict(l=10,r=10,t=20,b=10))
-    st.plotly_chart(fig, use_container_width=True)
-
-with right:
-    st.subheader("Potential exposure by risk level")
-    exposure = tx.groupby("risk_level", observed=False)["potential_exposure"].sum().reindex(["Low","Medium","High","Critical"]).fillna(0).reset_index()
-    exposure.columns = ["Risk Level","Exposure"]
-    fig2 = px.bar(exposure, x="Risk Level", y="Exposure", text_auto=".2s")
-    fig2.update_layout(height=300, margin=dict(l=10,r=10,t=20,b=10))
-    st.plotly_chart(fig2, use_container_width=True)
-
-st.divider()
-
-# ---------- Tabs ----------
-tabs = st.tabs(["🔴 Risk Cases","🏢 Vendor Intelligence","📦 Inventory","🤖 AI Investigation","📈 Insights"])
-
-# Risk cases
-with tabs[0]:
-    st.subheader("Prioritized leakage cases")
-    st.caption("Cases are ranked using transaction rules + ML anomaly signals.")
-
-    high = tx[tx["risk_score"] >= 31].sort_values(["risk_score","potential_exposure"], ascending=False)
-
-    if high.empty:
-        st.success("No review-worthy cases detected with the current thresholds.")
-    else:
-        view = high[[
-            "transaction_id","vendor_name","product_id","quantity",
-            "unit_price","total_amount","risk_score","risk_level","potential_exposure"
-        ]].head(100).copy()
-        view["unit_price"] = view["unit_price"].round(2)
-        view["total_amount"] = view["total_amount"].round(2)
-        view["potential_exposure"] = view["potential_exposure"].round(2)
-        st.dataframe(view, use_container_width=True, hide_index=True)
-
-        chosen = st.selectbox("🔎 Investigate a case", high["transaction_id"].tolist())
-        r = tx[tx["transaction_id"] == chosen].iloc[0]
-
-        cls = "risk-critical" if r["risk_score"] >= 81 else "risk-high"
-        reasons_html = "".join([f"<li>{x}</li>" for x in r["reasons"]])
-        st.markdown(f"""
-        <div class="risk-card {cls}">
-        <h3>{'🔴' if r['risk_score']>=81 else '🟠'} {r['transaction_id']} — {r['risk_level']} risk ({int(r['risk_score'])}/100)</h3>
-        <p><b>Vendor:</b> {r['vendor_name']} &nbsp; | &nbsp; <b>Product:</b> {r['product_id']}</p>
-        <p><b>Transaction value:</b> {money(r['total_amount'])} &nbsp; | &nbsp; <b>Potential exposure:</b> {money(r['potential_exposure'])}</p>
-        <p><b>Evidence:</b></p><ul>{reasons_html if reasons_html else '<li>ML anomaly signal only</li>'}</ul>
-        </div>
-        """, unsafe_allow_html=True)
-
-        st.warning("Recommended action: review the purchase order, invoice, goods-received note, approval trail and inventory records. This is a review signal, not proof of fraud.")
-
-# Vendors
-with tabs[1]:
-    st.subheader("Vendor Intelligence")
-    vr = tx.groupby(["vendor_id","vendor_name"]).agg(
-        transactions=("transaction_id","count"),
-        flagged_cases=("risk_score",lambda s:int((s>=31).sum())),
-        high_critical=("risk_score",lambda s:int((s>=61).sum())),
-        avg_price_variance=("price_variance_pct","mean"),
-        transaction_value=("total_amount","sum"),
-        potential_exposure=("potential_exposure","sum")
-    ).reset_index()
-
-    vr["vendor_risk"] = np.clip(
-        vr["high_critical"]*20 +
-        vr["flagged_cases"]*5 +
-        np.maximum(vr["avg_price_variance"],0)*1.0, 0, 100
-    ).round().astype(int)
-
-    vr = vr.sort_values(["vendor_risk","potential_exposure"], ascending=False)
-    st.dataframe(vr, use_container_width=True, hide_index=True)
-
-    figv = px.bar(vr.head(8), x="vendor_name", y="potential_exposure",
-                  title="Top vendors by potential exposure")
-    figv.update_layout(height=330, xaxis_title="", yaxis_title="₹")
-    st.plotly_chart(figv, use_container_width=True)
-
-# Inventory
-with tabs[2]:
-    st.subheader("Purchase → Receipt → Stock Reconciliation")
-    if inv.empty or not required_inv.issubset(inv.columns):
-        st.info("Upload an inventory CSV containing opening, purchased, received, sold and closing stock.")
-    else:
-        cols = ["product_id"] + (["product_name"] if "product_name" in inv.columns else []) + [
-            "purchased_quantity","received_quantity","receipt_gap",
-            "sold_quantity","closing_stock","stock_gap"
-        ]
-        st.dataframe(inv[cols], use_container_width=True, hide_index=True)
-
-        if not inv_issues.empty:
-            st.error(f"⚠️ {len(inv_issues)} inventory discrepancies require review.")
-            st.metric("Estimated inventory exposure", money(inv_issues["estimated_leakage"].sum()))
-            st.dataframe(
-                inv_issues[["product_id"] + (["product_name"] if "product_name" in inv_issues.columns else []) +
-                           ["receipt_gap","stock_gap","estimated_leakage"]],
-                use_container_width=True,
-                hide_index=True
-            )
-        else:
-            st.success("No inventory discrepancies detected.")
-
-# AI assistant
-with tabs[3]:
-    st.subheader("🤖 AI Investigation Assistant")
-    st.caption("For the MVP, this assistant generates an evidence-based investigation summary from detected signals.")
-
-    question = st.text_input(
-        "Ask LeakGuard",
-        placeholder="Why was the highest-risk transaction flagged?"
+if not uploaded_file:
+    st.info(
+        "Your workspace is ready. Upload a CSV, XLSX or PDF "
+        "to start analysing."
     )
 
-    if question:
-        r = tx.sort_values(["risk_score","potential_exposure"], ascending=False).iloc[0]
-        reasons = r["reasons"]
-        st.markdown(f"### Investigation: `{r['transaction_id']}`")
+    st.markdown("#### What LeakGuard can analyse")
+
+    a, b = st.columns(2)
+
+    with a:
+        st.markdown("**Data Intelligence**")
         st.write(
-            f"**Risk score:** {int(r['risk_score'])}/100  \n"
-            f"**Risk level:** {r['risk_level']}  \n"
-            f"**Transaction value:** {money(r['total_amount'])}  \n"
-            f"**Potential exposure:** {money(r['potential_exposure'])}"
+            "• Statistical summaries\n"
+            "• Missing data and duplicates\n"
+            "• Outlier detection\n"
+            "• Correlations and trends\n"
+            "• Category comparisons"
         )
-        st.markdown("**Why it was flagged:**")
-        for reason in reasons:
-            st.write("• " + reason)
-        st.markdown("**Recommended human review:**")
-        st.write("1. Verify purchase order and approved supplier quote.")
-        st.write("2. Match invoice against the goods-received note.")
-        st.write("3. Check whether the transaction was already paid.")
-        st.write("4. Compare the vendor's recent prices and discrepancy history.")
-        st.caption("LeakGuard AI identifies potential leakage; an authorized human should make the final decision.")
 
-# Insights
-with tabs[4]:
-    st.subheader("Management Insights")
+    with b:
+        st.markdown("**Financial Leakage Intelligence**")
+        st.write(
+            "• Possible duplicate payments\n"
+            "• Unusual supplier pricing\n"
+            "• Transaction review flags\n"
+            "• Vendor-level patterns\n"
+            "• Investigation reports"
+        )
 
-    col1,col2,col3 = st.columns(3)
-    with col1:
-        top_product = tx.groupby("product_id")["potential_exposure"].sum().sort_values(ascending=False).head(1)
-        st.metric("Highest-exposure product", top_product.index[0] if len(top_product) else "—")
-    with col2:
-        top_vendor = vr.iloc[0]["vendor_name"] if len(vr) else "—"
-        st.metric("Highest-risk vendor", top_vendor)
-    with col3:
-        avg_price_gap = max(0, float(tx["price_variance_pct"].mean()))
-        st.metric("Avg. price variance", f"{avg_price_gap:.1f}%")
+    st.stop()
 
-    st.markdown("### What management should review first")
-    priorities = []
-    if len(high_cases): priorities.append(f"🔴 Review **{len(high_cases)} high/critical transactions**.")
-    if len(inv_issues): priorities.append(f"📦 Reconcile **{len(inv_issues)} inventory discrepancies**.")
-    if len(vr) and vr.iloc[0]["vendor_risk"] >= 60: priorities.append(f"🏢 Investigate **{vr.iloc[0]['vendor_name']}** due to elevated vendor risk.")
-    if not priorities: priorities.append("🟢 No major review priorities under current thresholds.")
-    for p in priorities:
-        st.write(p)
 
-# ---------- Report ----------
+# --------------------------------------------------
+# FILE EXTRACTION
+# --------------------------------------------------
+
+try:
+    with st.spinner("Extracting and preparing your data..."):
+        extraction = extract_uploaded_file(uploaded_file)
+
+except Exception as error:
+    st.error(f"Unable to process this file: {error}")
+    st.stop()
+
+
+st.success(f"Successfully processed: {uploaded_file.name}")
+
+for message in extraction.get("messages", []):
+    st.caption(message)
+
+if extraction.get("text"):
+    with st.expander("View extracted PDF text"):
+        st.text(extraction["text"][:12000])
+
+tables = extraction.get("tables", [])
+
+if not tables:
+    st.warning(
+        "No structured tables were extracted. "
+        "If this is a scanned PDF, OCR support is not enabled yet."
+    )
+    st.stop()
+
+
+# --------------------------------------------------
+# DATASET SELECTION
+# --------------------------------------------------
+
+table_names = [
+    item.get("name", f"Table {i + 1}")
+    for i, item in enumerate(tables)
+]
+
+if len(tables) > 1:
+    selected_table = st.selectbox(
+        "Select a sheet or table to analyse",
+        range(len(tables)),
+        format_func=lambda i: table_names[i]
+    )
+else:
+    selected_table = 0
+
+df = prepare_dataframe(tables[selected_table]["data"])
+
+if df.empty:
+    st.warning("The selected table contains no usable data.")
+    st.stop()
+
+
+# --------------------------------------------------
+# CLASSIFICATION
+# --------------------------------------------------
+
+detected_type = detect_dataset_type(df)
+
 st.divider()
-report = tx[tx["risk_score"]>=31][[
-    "transaction_id","vendor_name","product_id","total_amount","risk_score","risk_level","potential_exposure"
-]].sort_values("risk_score",ascending=False)
 
-csv_report = report.to_csv(index=False).encode("utf-8")
+left, right = st.columns([1, 2])
+
+with left:
+    st.markdown("**Automatically detected dataset**")
+    st.info(detected_type)
+
+with right:
+    analysis_mode = st.selectbox(
+        "Choose analysis mode",
+        [
+            "Automatic",
+            "Data Intelligence",
+            "Financial Leakage Intelligence"
+        ],
+        help="Automatic selects a suitable analysis based on the columns."
+    )
+
+if analysis_mode == "Automatic":
+    active_mode = (
+        "Financial Leakage Intelligence"
+        if detected_type == "Financial Transactions"
+        else "Data Intelligence"
+    )
+else:
+    active_mode = analysis_mode
+
+
+# --------------------------------------------------
+# DATA PREVIEW
+# --------------------------------------------------
+
+st.divider()
+
+st.subheader("Dataset preview")
+
+p1, p2, p3 = st.columns(3)
+p1.metric("Rows", f"{len(df):,}")
+p2.metric("Columns", f"{len(df.columns):,}")
+p3.metric("File format", extraction["file_type"].upper())
+
+with st.expander("View uploaded data", expanded=True):
+    st.dataframe(df.head(100), use_container_width=True)
+
+
+# --------------------------------------------------
+# MAIN ANALYSIS
+# --------------------------------------------------
+
+st.divider()
+
+if active_mode == "Financial Leakage Intelligence":
+    render_overview(df, active_mode)
+
+else:
+    st.subheader("Data Intelligence")
+    render_overview(df, active_mode)
+
+
+# --------------------------------------------------
+# DOWNLOAD CLEANED DATA
+# --------------------------------------------------
+
+st.divider()
+
+st.subheader("Export")
+
 st.download_button(
-    "📄 Download Leakage Review Report (CSV)",
-    data=csv_report,
-    file_name="leakguard_review_report.csv",
+    "Download cleaned dataset",
+    df.to_csv(index=False).encode("utf-8-sig"),
+    file_name=f"{Path(uploaded_file.name).stem}_cleaned.csv",
     mime="text/csv"
 )
 
-st.caption("LeakGuard AI • College MVP • Synthetic demonstration data • Risk indicators require human verification.")
+
+# --------------------------------------------------
+# FOOTER
+# --------------------------------------------------
+
+st.divider()
+
+st.caption(
+    "LEAKGUARD AI  •  Data Intelligence & Financial Leakage Detection  "
+    "•  Findings require human verification."
+)
