@@ -38,35 +38,10 @@ def _columns(columns):
 
 
 def _clean(df):
-    if df is None or df.empty:
+    """Preserve extracted cell values; only make column labels usable and unique."""
+    if df is None:
         return pd.DataFrame()
-
-    df = df.copy()
-    df.columns = _columns(df.columns)
-    df = df.dropna(axis=0, how="all").dropna(axis=1, how="all")
-
-    for col in df.columns:
-        if df[col].dtype == "object":
-            df[col] = df[col].map(
-                lambda x: x.strip() if isinstance(x, str) else x
-            )
-
-            vals = df[col].dropna().astype(str).str.replace(
-                ",", "", regex=False
-            )
-
-            if len(vals):
-                nums = pd.to_numeric(vals, errors="coerce")
-
-                if nums.notna().mean() >= 0.85:
-                    df[col] = pd.to_numeric(
-                        df[col].astype(str).str.replace(
-                            ",", "", regex=False
-                        ),
-                        errors="coerce"
-                    )
-
-    return df.reset_index(drop=True)
+    return df.copy()
 
 
 def _json_tables(data: Any):
@@ -121,7 +96,9 @@ def extract_uploaded_file(uploaded_file):
                     io.BytesIO(raw),
                     encoding=encoding,
                     sep=None,
-                    engine="python"
+                    engine="python",
+                    dtype=object,
+                    keep_default_na=False
                 )
                 result["tables"].append({
                     "name": "CSV data",
@@ -140,7 +117,7 @@ def extract_uploaded_file(uploaded_file):
         )
 
         for sheet in book.sheet_names:
-            frame = _clean(pd.read_excel(book, sheet_name=sheet))
+            frame = _clean(pd.read_excel(book, sheet_name=sheet, dtype=object, keep_default_na=False))
 
             if not frame.empty:
                 result["tables"].append({

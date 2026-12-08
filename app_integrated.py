@@ -9,6 +9,8 @@ from file_processor import extract_uploaded_file
 from analysis_engine import analyze_dataframe
 from detection_engine_v2 import detect_leakage, detection_summary
 from inventory_engine import reconcile_inventory, add_transaction_context
+from data_quality_engine import profile_dataset
+from data_normalization import build_normalization_preview
 
 
 # --------------------------------------------------
@@ -543,24 +545,8 @@ def normalise_name(value):
 
 
 def prepare_dataframe(df):
-    df = df.copy()
-    df.columns = [normalise_name(c) for c in df.columns]
-
-    for col in df.columns:
-        if df[col].dtype == "object":
-            cleaned = (
-                df[col].astype(str)
-                .str.replace(",", "", regex=False)
-                .str.replace("₹", "", regex=False)
-                .str.strip()
-            )
-
-            converted = pd.to_numeric(cleaned, errors="coerce")
-
-            if converted.notna().mean() >= 0.85:
-                df[col] = converted
-
-    return df
+    """Return an independent copy; all transformations require explicit approval."""
+    return df.copy(deep=True)
 
 
 def detect_dataset_type(df):
@@ -1732,11 +1718,76 @@ if len(tables) > 1:
 else:
     selected_table = 0
 
-df = prepare_dataframe(tables[selected_table]["data"])
+source_df = tables[selected_table]["data"].copy(deep=True)
 
-if df.empty:
+if source_df.empty:
     st.warning("The selected table contains no usable data.")
     st.stop()
+
+# Preview-first normalisation: no changes are applied until the user decides.
+preview = build_normalization_preview(source_df)
+upload_token = f"{uploaded_file.name}|{uploaded_file.size}|{selected_table}"
+decision_key = f"normalization_decision_{upload_token}"
+saved_decision = st.session_state.get(decision_key)
+
+if saved_decision is None:
+    st.divider()
+    st.header("Review proposed data preparation")
+    st.caption(
+        "LeakGuard keeps the extracted source unchanged. Review the suggested "
+        "field mappings and value transformations before choosing whether to apply them."
+    )
+
+    if preview["column_mapping"].empty:
+        st.success("Column names already follow the recognised format.")
+    else:
+        st.markdown("**Proposed column mapping**")
+        st.dataframe(preview["column_mapping"], width="stretch", hide_index=True)
+
+    if preview["transformations"]:
+        st.markdown("**Proposed transformations**")
+        for item in preview["transformations"]:
+            st.write(f"• {item}")
+    else:
+        st.info("No value transformations are currently proposed.")
+
+    changes = preview["changes"]
+    if not changes.empty:
+        st.markdown(f"**Cell-level preview** · showing {len(changes)} proposed changes")
+        st.dataframe(changes, width="stretch", hide_index=True)
+        if preview["change_preview_truncated"]:
+            st.caption("The preview is capped at 500 changed cells. The full dataset remains intact.")
+    else:
+        st.info("No cell-level value changes are proposed.")
+
+    st.warning(
+        "No rows are deleted, no missing financial values are filled, and no original "
+        "uploaded file is overwritten. Rejecting the suggestions analyses the extracted "
+        "data without these proposed transformations."
+    )
+
+    approve_col, reject_col = st.columns(2)
+    with approve_col:
+        if st.button("Approve changes and continue", type="primary", use_container_width=True):
+            st.session_state[decision_key] = {
+                "accepted": True,
+                "data": preview["proposed"].copy(deep=True),
+            }
+            st.rerun()
+    with reject_col:
+        if st.button("Reject changes — use original data", use_container_width=True):
+            st.session_state[decision_key] = {
+                "accepted": False,
+                "data": preview["original"].copy(deep=True),
+            }
+            st.rerun()
+    st.stop()
+
+df = saved_decision["data"].copy(deep=True)
+if saved_decision["accepted"]:
+    st.success("Approved data preparation applied. The extracted source remains unchanged.")
+else:
+    st.info("Proposed changes rejected. Continuing with the extracted data as-is.")
 
 
 # --------------------------------------------------
@@ -1744,6 +1795,58 @@ if df.empty:
 # --------------------------------------------------
 
 detected_type = detect_dataset_type(df)
+
+# --------------------------------------------------
+# DATA QUALITY & REAL-WORLD READINESS (READ-ONLY)
+# --------------------------------------------------
+
+quality_report = profile_dataset(df, dataset_type=detected_type)
+
+with st.expander("Data quality & real-world readiness", expanded=True):
+    st.caption(
+        "A read-only diagnostic of the uploaded data. It does not alter records, "
+        "change detection rules or represent model accuracy."
+    )
+
+    q1, q2, q3, q4, q5 = st.columns(5)
+    q1.metric("Quality indicator", f"{quality_report['quality_score']:.1f}/100")
+    q2.metric("Issues found", f"{quality_report['issue_count']:,}")
+    q3.metric("Missing cells", f"{quality_report['missing_cells']:,}")
+    q4.metric("Parse failures", f"{quality_report['parse_failure_cells']:,}")
+    q5.metric("Exact duplicate rows", f"{quality_report['exact_duplicate_rows']:,}")
+
+    st.caption(
+        f"Readiness assessment: **{quality_report['grade']}** · "
+        f"{quality_report['rows']:,} rows · {quality_report['columns']:,} columns. "
+        "The quality indicator is a transparent heuristic, not a validated accuracy score."
+    )
+
+    if quality_report["issues"].empty:
+        st.success("No issues were detected by the current structural checks.")
+    else:
+        st.markdown("**Findings requiring review**")
+        st.dataframe(
+            quality_report["issues"],
+            width="stretch",
+            hide_index=True,
+        )
+
+    with st.expander("Field-level data profile"):
+        field_profile = pd.DataFrame(quality_report["columns_detail"])
+        if not field_profile.empty:
+            st.dataframe(field_profile, width="stretch", hide_index=True)
+
+    with st.expander("Suggested canonical field mapping"):
+        mapping_df = pd.DataFrame(
+            [
+                {"Uploaded column": original, "Recognised field": canonical}
+                for original, canonical in quality_report["canonical_columns"].items()
+            ]
+        )
+        st.dataframe(mapping_df, width="stretch", hide_index=True)
+
+    for recommendation in quality_report["recommendations"]:
+        st.info(recommendation)
 
 st.divider()
 
