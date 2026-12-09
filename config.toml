@@ -1,0 +1,9 @@
+# Save this file as  .streamlit/config.toml  next to app_integrated.py
+# It makes Streamlit's native widgets (dataframes, sliders, uploader) match the dark theme.
+[theme]
+base = "dark"
+primaryColor = "#FF8A1F"
+backgroundColor = "#06080E"
+secondaryBackgroundColor = "#0E1320"
+textColor = "#E8ECF4"
+font = "sans serif"

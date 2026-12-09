@@ -14,7 +14,7 @@ import streamlit as st
 from analysis_engine import render_analysis
 
 
-SUPPORTED_TYPES = ["pdf", "xlsx", "csv", "docx", "json"]
+SUPPORTED_TYPES = ["pdf", "xlsx", "xlsm", "xls", "csv", "docx", "json"]
 
 
 def _columns(columns):
@@ -133,20 +133,30 @@ def extract_uploaded_file(uploaded_file):
         else:
             raise ValueError(f"Could not read CSV: {error}")
 
-    elif suffix == "xlsx":
-        book = pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
+    elif suffix in {"xlsx", "xlsm", "xls"}:
+        engine = "xlrd" if suffix == "xls" else "openpyxl"
+        book = pd.ExcelFile(io.BytesIO(raw), engine=engine)
         result["messages"].append(
             f"Workbook sheets: {', '.join(book.sheet_names)}"
         )
 
         for sheet in book.sheet_names:
-            frame = _clean(pd.read_excel(book, sheet_name=sheet))
-
+            # Detect headers below report titles or metadata preambles.
+            raw_sheet = pd.read_excel(book, sheet_name=sheet, header=None, dtype=object)
+            if raw_sheet.empty:
+                continue
+            scan = raw_sheet.head(min(30, len(raw_sheet)))
+            counts = scan.notna().sum(axis=1)
+            nonempty_rows = counts[counts > 0]
+            if nonempty_rows.empty:
+                continue
+            max_count = int(nonempty_rows.max())
+            header_idx = int(nonempty_rows[nonempty_rows == max_count].index[0])
+            frame = raw_sheet.iloc[header_idx + 1:].copy()
+            frame.columns = _columns(raw_sheet.iloc[header_idx].tolist())
+            frame = _clean(frame)
             if not frame.empty:
-                result["tables"].append({
-                    "name": sheet,
-                    "data": frame
-                })
+                result["tables"].append({"name": sheet, "data": frame})
 
     elif suffix == "pdf":
         try:

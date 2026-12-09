@@ -77,8 +77,14 @@ def _normalise_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 def _numeric(series: pd.Series) -> pd.Series:
     if series.dtype == object:
-        series = (series.astype(str).str.replace(",", "", regex=False)
-                  .str.replace("₹", "", regex=False).str.strip())
+        text = series.astype("string").str.strip()
+        # Support common accounting exports: currency symbols, thousands
+        # separators, whitespace, and parenthesized negative values.
+        negative = text.str.match(r"^\(.*\)$", na=False).fillna(False)
+        text = (text.str.replace(r"[₹$€£,\s]", "", regex=True)
+                    .str.replace(r"^\((.*)\)$", r"\1", regex=True))
+        parsed = pd.to_numeric(text, errors="coerce")
+        return parsed.where(~negative, -parsed.abs())
     return pd.to_numeric(series, errors="coerce")
 
 
@@ -125,6 +131,14 @@ def detect_leakage(
     cfg = config or DetectionConfig()
     if not isinstance(transactions, pd.DataFrame) or transactions.empty:
         raise ValueError("Upload a non-empty transaction dataset.")
+    weights = np.array([cfg.rule_weight, cfg.iqr_weight, cfg.ml_weight], dtype=float)
+    if (not np.isfinite(weights).all() or np.any(weights < 0)
+            or not np.isclose(weights.sum(), 1.0)):
+        raise ValueError("Detection weights must be finite, non-negative, and sum to 1.")
+    if cfg.price_deviation_pct < 0 or cfg.amount_tolerance_pct < 0:
+        raise ValueError("Detection percentage thresholds must be non-negative.")
+    if cfg.iqr_multiplier <= 0 or cfg.min_iqr_rows < 2 or cfg.min_iforest_rows < 2:
+        raise ValueError("IQR multiplier must be positive and minimum row counts at least 2.")
 
     data = _normalise_columns(transactions)
     original_index = data.index
@@ -169,11 +183,18 @@ def detect_leakage(
         if c in data.columns
     ]
     if len(fingerprint_cols) >= 4:
-        # Exclude empty identifiers from the fingerprint when possible.
+        # A row with mostly blank fingerprint fields must not become a
+        # duplicate merely because several unrelated rows are also blank.
         fingerprint = data[fingerprint_cols].copy()
         for c in fingerprint.select_dtypes(include="object").columns:
             fingerprint[c] = _safe_text(fingerprint[c])
-        data["rule_duplicate_fingerprint"] = fingerprint.duplicated(keep=False)
+        meaningful_values = fingerprint.notna().copy()
+        for c in fingerprint.select_dtypes(include="object").columns:
+            meaningful_values[c] = _safe_text(fingerprint[c]).ne("")
+        meaningful = meaningful_values.sum(axis=1) >= min(4, len(fingerprint_cols))
+        data["rule_duplicate_fingerprint"] = (
+            meaningful & fingerprint.duplicated(keep=False)
+        )
         add_evidence(
             data["rule_duplicate_fingerprint"],
             "Business transaction fingerprint matches another row."
@@ -196,9 +217,14 @@ def detect_leakage(
 
     # Product-relative baselines: compare prices and quantities only with
     # transactions for the same product, never with unrelated products.
+    product_key_col = (
+        "product_id" if "product_id" in data.columns
+        else "product_name" if "product_name" in data.columns
+        else None
+    )
     product_key = (
-        _safe_text(data["product_id"])
-        if "product_id" in data.columns
+        _safe_text(data[product_key_col])
+        if product_key_col is not None
         else pd.Series("", index=data.index)
     )
 
@@ -207,7 +233,7 @@ def detect_leakage(
     data["price_deviation_pct"] = 0.0
     data["quantity_deviation_pct"] = 0.0
 
-    if {"product_id", "unit_price"}.issubset(data.columns):
+    if product_key_col is not None and "unit_price" in data.columns:
         price = data["unit_price"]
         price_group = price.groupby(product_key)
         price_median = price_group.transform("median")
@@ -232,7 +258,7 @@ def detect_leakage(
             f"Unit price is more than {cfg.price_deviation_pct:.0f}% above its product median."
         )
 
-    if {"product_id", "quantity"}.issubset(data.columns):
+    if product_key_col is not None and "quantity" in data.columns:
         quantity = data["quantity"]
         quantity_group = quantity.groupby(product_key)
         quantity_median = quantity_group.transform("median")
@@ -329,9 +355,6 @@ def detect_leakage(
     rule_scores = np.maximum(rule_scores, data["rule_high_product_price"].to_numpy() * 70)
     data["rule_score"] = rule_scores
 
-    weights = np.array([cfg.rule_weight, cfg.iqr_weight, cfg.ml_weight], dtype=float)
-    if np.any(weights < 0) or not np.isclose(weights.sum(), 1.0):
-        raise ValueError("Detection weights must be non-negative and sum to 1.")
     blended = (
         cfg.rule_weight * data["rule_score"].to_numpy()
         + cfg.iqr_weight * data["iqr_score"].to_numpy()
@@ -359,13 +382,31 @@ def detect_leakage(
     if "total_amount" in data.columns:
         amount = data["total_amount"].fillna(0).clip(lower=0)
         exposure = pd.Series(0.0, index=data.index)
-        duplicate_mask = data["rule_duplicate_id"] | data["rule_duplicate_fingerprint"]
-        exposure.loc[duplicate_mask] = amount.loc[duplicate_mask]
+        # Count only the additional occurrence(s) in each duplicate group.
+        # Summing every row in a duplicate cluster would multiply-count the
+        # same suspected leakage. ID and fingerprint groups are unioned.
+        duplicate_extra = pd.Series(False, index=data.index)
+        if "transaction_id" in data.columns:
+            ids = _safe_text(data["transaction_id"])
+            valid_ids = ids.ne("")
+            duplicate_extra |= (
+                valid_ids & ids.duplicated(keep="first")
+            )
+        if len(fingerprint_cols) >= 4:
+            fp = data[fingerprint_cols].copy()
+            for c in fp.select_dtypes(include="object").columns:
+                fp[c] = _safe_text(fp[c])
+            meaningful_values = fp.notna().copy()
+            for c in fp.select_dtypes(include="object").columns:
+                meaningful_values[c] = _safe_text(fp[c]).ne("")
+            meaningful = meaningful_values.sum(axis=1) >= min(4, len(fingerprint_cols))
+            duplicate_extra |= meaningful & fp.duplicated(keep="first")
+        exposure.loc[duplicate_extra] = amount.loc[duplicate_extra]
         if "amount_mismatch_pct" in data.columns:
             expected = data["quantity"] * data["unit_price"]
             mismatch_gap = (data["total_amount"] - expected).abs().fillna(0)
             exposure = np.maximum(exposure, mismatch_gap.where(data["rule_amount_mismatch"], 0))
-        if "unit_price" in data.columns and "product_median_price" in data.columns:
+        if product_key_col is not None and "unit_price" in data.columns:
             price_gap = (
                 (data["unit_price"] - data["product_median_price"]).clip(lower=0)
                 * data.get("quantity", pd.Series(1, index=data.index)).fillna(1)

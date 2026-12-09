@@ -1,5 +1,9 @@
 streamlit
 pandas
 numpy
-scikit-learn
 plotly
+scikit-learn
+openpyxl
+pdfplumber
+python-docx
+pypdf

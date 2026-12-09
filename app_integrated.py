@@ -1,11 +1,13 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+import re
 import plotly.express as px
 from pathlib import Path
+from random_forest_engine import add_random_forest_results
 from vendor_engine import render_vendor_intelligence
 
-from file_processor import extract_uploaded_file
+from file_processor import extract_uploaded_file, SUPPORTED_TYPES
 from analysis_engine import analyze_dataframe
 from detection_engine_v2 import detect_leakage, detection_summary
 from inventory_engine import reconcile_inventory, add_transaction_context
@@ -29,503 +31,500 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
+/* =========================================================
+   LEAKGUARD AI — NEON NOIR
+   Deep navy-black glass panels, ember-orange signal colour,
+   violet / cyan secondary data accents.
+   ========================================================= */
 :root {
- --lg-bg:#EDE8F5;
- --lg-card:#FFFFFF;
- --lg-raised:#F7F8FC;
- --lg-border:#DCE2F0;
- --lg-indigo:#3D52A0;
- --lg-periwinkle:#7091E6;
- --lg-lavender:#8697C4;
- --lg-bluegrey:#ADBBDA;
- --lg-text:#222A3A;
- --lg-muted:#596783;
- --lg-critical:#C75C72;
- --lg-warning:#C58B3B;
- --lg-safe:#4F927B;
+  --lg-bg:#06080E;
+  --lg-panel:rgba(16,20,32,.74);
+  --lg-panel-solid:#0E1320;
+  --lg-raised:#151B2B;
+  --lg-border:rgba(255,255,255,.075);
+  --lg-border-strong:rgba(255,138,31,.40);
+  --lg-orange:#FF8A1F;
+  --lg-orange-soft:#FFB454;
+  --lg-orange-deep:#C2570A;
+  --lg-violet:#8B7BFF;
+  --lg-cyan:#5CC8FF;
+  --lg-green:#2DD4A7;
+  --lg-red:#FF4D6D;
+  --lg-amber:#FFC857;
+  --lg-text:#E8ECF4;
+  --lg-muted:#8E98AE;
+  --lg-dim:#5E687E;
 }
 
-html,body,[class*="css"] {
- font-family:'Inter',sans-serif;
- color:var(--lg-text);
- color-scheme:light;
+html, body, [class*="css"] {
+  font-family:'Inter',sans-serif;
+  color:var(--lg-text);
+  color-scheme:dark;
+  background:var(--lg-bg);
 }
-h1,h2,h3,h4,[data-testid="stMetricValue"] {
- font-family:'Space Grotesk',sans-serif!important;
-}
+
+/* ---------- Canvas: ambient glow + faint tech grid ---------- */
 .stApp {
- background:
-  radial-gradient(ellipse at 8% 0%,rgba(112,145,230,.14),transparent 34%),
-  radial-gradient(ellipse at 92% 12%,rgba(134,151,196,.14),transparent 32%),
-  linear-gradient(180deg,#F7F6FB 0%,#EDE8F5 100%);
- color:var(--lg-text);
+  background:
+    radial-gradient(ellipse 60% 40% at 92% -4%, rgba(255,138,31,.15), transparent 62%),
+    radial-gradient(ellipse 50% 40% at 4% 4%, rgba(139,123,255,.10), transparent 60%),
+    linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px),
+    linear-gradient(180deg,#070A12 0%,#06080E 100%);
+  background-size:auto, auto, 46px 46px, 46px 46px, auto;
+  background-attachment:fixed;
+  color:var(--lg-text);
 }
-[data-testid="stHeader"] {background:rgba(247,246,251,.94);}
-[data-testid="stSidebar"] {
- background:linear-gradient(180deg,#E5EAF8 0%,#F1EEF8 100%);
- border-right:1px solid #D7DEEF;
-}
-[data-testid="stSidebar"] p,
-[data-testid="stSidebar"] span,
-[data-testid="stSidebar"] label {color:#465477!important;}
-.block-container {padding-top:1.35rem;padding-bottom:3rem;max-width:1600px;}
+[data-testid="stHeader"] {background:rgba(6,8,14,.55)!important;backdrop-filter:blur(12px);}
+[data-testid="stToolbar"] * {color:var(--lg-muted)!important;}
+.block-container {padding-top:1.4rem;padding-bottom:3rem;max-width:1600px;}
+footer {visibility:hidden;}
 
+/* ---------- Scrollbar ---------- */
+::-webkit-scrollbar {width:9px;height:9px;}
+::-webkit-scrollbar-track {background:#0A0E17;}
+::-webkit-scrollbar-thumb {background:#2A3350;border-radius:8px;}
+::-webkit-scrollbar-thumb:hover {background:var(--lg-orange-deep);}
+
+/* ---------- Typography ---------- */
+h1,h2,h3,h4,h5 {
+  font-family:'Space Grotesk',sans-serif!important;
+  color:#FFFFFF!important;
+  letter-spacing:-.3px;
+}
+.stApp h3 {
+  font-size:1.05rem!important;font-weight:700!important;
+  letter-spacing:2px!important;text-transform:uppercase;
+  color:var(--lg-orange-soft)!important;
+}
+.stApp h2 {font-size:1.5rem!important;font-weight:700!important;}
+.stApp h4 {
+  font-size:1.02rem!important;font-weight:600!important;
+  padding-left:12px;border-left:3px solid var(--lg-orange);
+  margin-top:.4rem;
+}
+.stApp [data-testid="stMarkdownContainer"] p,
+.stApp [data-testid="stMarkdownContainer"] li {color:#C3CBDB;line-height:1.65;}
+.stApp [data-testid="stMarkdownContainer"] strong {color:#FFFFFF;font-weight:600;}
+.stApp [data-testid="stCaptionContainer"],
+.stApp [data-testid="stCaptionContainer"] p {color:var(--lg-muted)!important;font-size:.82rem;}
+.stApp label, .stApp [data-testid="stWidgetLabel"] p {
+  color:#AEB8CC!important;font-size:.82rem;font-weight:500;letter-spacing:.2px;
+}
+.stApp a {color:var(--lg-orange-soft)!important;text-decoration:none;}
+.stApp a:hover {color:#FFFFFF!important;text-shadow:0 0 12px rgba(255,138,31,.55);}
+hr {border-color:rgba(255,255,255,.07)!important;margin:1.6rem 0!important;}
+
+/* ---------- Sidebar ---------- */
+[data-testid="stSidebar"] {
+  background:linear-gradient(180deg,#0B1019 0%,#070A12 100%)!important;
+  border-right:1px solid var(--lg-border);
+}
+
+/* ---------- Hero ---------- */
 .hero {
- position:relative;
- overflow:hidden;
- background:linear-gradient(115deg,#FFFFFF 0%,#F4F5FC 56%,#DCE5FA 100%);
- border:1px solid #D9E0F0;
- border-radius:20px;
- padding:28px 32px;
- margin-bottom:22px;
- box-shadow:0 12px 35px rgba(61,82,160,.08);
+  position:relative;overflow:hidden;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(255,138,31,.20), transparent 52%),
+    linear-gradient(125deg, rgba(20,26,42,.92), rgba(10,13,22,.96));
+  border:1px solid rgba(255,138,31,.28);
+  border-radius:22px;
+  padding:30px 34px 28px;
+  margin-bottom:26px;
+  box-shadow:0 0 0 1px rgba(255,255,255,.03) inset,
+             0 24px 60px rgba(0,0,0,.45),
+             0 0 46px rgba(255,138,31,.07);
+}
+.hero:before {
+  content:"";position:absolute;left:0;top:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(255,180,84,.85),transparent);
 }
 .hero:after {
- content:"";
- position:absolute;
- width:240px;height:240px;right:-70px;top:-120px;
- border:1px solid rgba(61,82,160,.18);border-radius:50%;
- box-shadow:0 0 0 22px rgba(112,145,230,.055),0 0 0 46px rgba(134,151,196,.035);
- pointer-events:none;
+  content:"";position:absolute;width:300px;height:300px;right:-90px;top:-150px;
+  border:1px solid rgba(255,138,31,.22);border-radius:50%;
+  box-shadow:0 0 0 26px rgba(255,138,31,.04),0 0 0 54px rgba(139,123,255,.03);
+  pointer-events:none;
 }
-.hero .section-label,.section-label {
- color:#5268A8;font-size:.72rem;font-weight:800;
- letter-spacing:1.8px;text-transform:uppercase;
+.hero-top {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:10px;}
+.hero .section-label, .section-label {
+  display:flex;align-items:center;gap:10px;
+  color:var(--lg-orange-soft);font-size:.72rem;font-weight:700;
+  letter-spacing:2.4px;text-transform:uppercase;
+  font-family:'JetBrains Mono',monospace;
 }
+.pulse {
+  width:9px;height:9px;border-radius:50%;background:var(--lg-orange);
+  box-shadow:0 0 0 0 rgba(255,138,31,.7);animation:lgpulse 2s infinite;
+}
+@keyframes lgpulse {
+  0%{box-shadow:0 0 0 0 rgba(255,138,31,.65);}
+  70%{box-shadow:0 0 0 12px rgba(255,138,31,0);}
+  100%{box-shadow:0 0 0 0 rgba(255,138,31,0);}
+}
+.chip-row {display:flex;gap:8px;flex-wrap:wrap;}
+.chip {
+  font-family:'JetBrains Mono',monospace;font-size:.66rem;letter-spacing:1.3px;
+  padding:5px 11px;border-radius:999px;color:#AEB8CC;
+  background:rgba(255,255,255,.045);border:1px solid var(--lg-border);
+}
+.chip-orange {color:var(--lg-orange-soft);background:rgba(255,138,31,.10);border-color:rgba(255,138,31,.35);}
+.chip-green {color:var(--lg-green);background:rgba(45,212,167,.09);border-color:rgba(45,212,167,.30);}
 .hero h1 {
- color:#222A3A;font-family:'Space Grotesk',sans-serif;
- font-size:2.25rem;font-weight:700;letter-spacing:-1.2px;margin:0 0 6px;
+  font-family:'Space Grotesk',sans-serif!important;
+  font-size:2.3rem;font-weight:700;letter-spacing:-1.2px;margin:4px 0 8px;
+  color:#FFFFFF!important;
 }
-.hero p {color:#596783;margin:0;font-size:.96rem;max-width:760px;line-height:1.6;}
-h1,h2,h3,h4 {color:#222A3A;letter-spacing:-.35px;}
-h2,h3 {font-family:'Space Grotesk',sans-serif!important;}
-p,label,[data-testid="stCaptionContainer"] {color:#596783;}
-.stApp [data-testid="stCaptionContainer"] p,
-.stApp .stMarkdown p,
-.stApp label,
-.stApp [data-testid="stWidgetLabel"] p {color:#4F5B73!important;opacity:1!important;}
+.hero h1 .accent {
+  color:var(--lg-orange);text-shadow:0 0 18px rgba(255,138,31,.6);
+}
+.hero p {color:#9EA9BF!important;margin:0;font-size:.96rem;max-width:760px;line-height:1.65;}
 
+/* ---------- KPI / metric cards ---------- */
 div[data-testid="stMetric"] {
- background:linear-gradient(145deg,#FFFFFF,#F8F9FD);
- border:1px solid #DCE2F0;
- padding:16px 18px;border-radius:14px;
- box-shadow:0 5px 18px rgba(61,82,160,.055);
+  position:relative;overflow:hidden;
+  background:var(--lg-panel);
+  backdrop-filter:blur(10px);
+  border:1px solid var(--lg-border);
+  border-radius:16px;
+  padding:16px 18px 14px;
+  box-shadow:0 10px 30px rgba(0,0,0,.30);
+  transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease;
 }
-div[data-testid="stMetricLabel"] {color:#596783;font-size:.78rem;font-weight:700;}
-div[data-testid="stMetricValue"] {color:#3D52A0;font-weight:700;}
-div[data-testid="stMetricDelta"] {color:#4F927B;}
+div[data-testid="stMetric"]:before {
+  content:"";position:absolute;left:0;top:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(255,138,31,.7),transparent);
+  opacity:.55;
+}
+div[data-testid="stMetric"]:hover {
+  transform:translateY(-2px);
+  border-color:var(--lg-border-strong);
+  box-shadow:0 14px 36px rgba(0,0,0,.4),0 0 26px rgba(255,138,31,.10);
+}
+div[data-testid="stMetricLabel"], div[data-testid="stMetricLabel"] * {
+  color:var(--lg-muted)!important;font-size:.72rem!important;font-weight:600!important;
+  letter-spacing:1.1px;text-transform:uppercase;
+}
+div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * {
+  font-family:'Space Grotesk',sans-serif!important;
+  color:#FFFFFF!important;font-weight:700!important;font-size:1.7rem!important;
+}
+div[data-testid="stMetricDelta"] * {color:var(--lg-green)!important;}
 
-.upload-panel {background:#FFFFFF;border:1px solid #DCE2F0;padding:22px;border-radius:14px;}
-div[data-testid="stFileUploader"] {
- background:#FFFFFF;border:1px dashed #AAB7D8;border-radius:12px;padding:13px;
+/* ---------- AI Insight panel ---------- */
+.ai-panel {
+  display:grid;grid-template-columns:1.15fr 1fr;gap:28px;
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(255,138,31,.10), transparent 50%),
+    var(--lg-panel);
+  backdrop-filter:blur(10px);
+  border:1px solid rgba(255,138,31,.30);
+  border-radius:18px;padding:24px 26px;margin:18px 0 8px;
+  box-shadow:0 18px 44px rgba(0,0,0,.38),0 0 34px rgba(255,138,31,.06);
 }
+@media (max-width:900px){.ai-panel{grid-template-columns:1fr;}}
+.ai-head {display:flex;align-items:center;gap:10px;margin-bottom:14px;}
+.ai-head .spark {font-size:1.15rem;color:var(--lg-orange);text-shadow:0 0 14px rgba(255,138,31,.8);}
+.ai-head .ttl {font-family:'Space Grotesk',sans-serif;font-weight:600;color:#FFFFFF;font-size:.98rem;}
+.ai-badge {
+  margin-left:auto;font-size:.68rem;font-weight:600;letter-spacing:.6px;
+  color:var(--lg-orange-soft);background:rgba(255,138,31,.12);
+  border:1px solid rgba(255,138,31,.35);padding:4px 10px;border-radius:7px;
+}
+.ai-badge.ok {color:var(--lg-green);background:rgba(45,212,167,.10);border-color:rgba(45,212,167,.32);}
+.ai-title {
+  font-family:'Space Grotesk',sans-serif;font-size:1.4rem;font-weight:600;
+  color:#FFFFFF;line-height:1.3;margin-bottom:10px;letter-spacing:-.4px;
+}
+.ai-body {color:#A9B3C7;font-size:.9rem;line-height:1.7;}
+.ai-body b {color:var(--lg-orange-soft);font-weight:600;}
+.ai-sub {
+  font-size:.72rem;font-weight:600;color:#C3CBDB;letter-spacing:1.4px;
+  text-transform:uppercase;margin-bottom:12px;
+}
+.factor {
+  display:flex;flex-direction:column;gap:7px;
+  background:rgba(255,255,255,.03);border:1px solid var(--lg-border);
+  border-radius:11px;padding:11px 14px;margin-bottom:9px;
+}
+.factor-row {display:flex;justify-content:space-between;align-items:center;font-size:.84rem;color:#DDE3EF;}
+.factor-row .val {font-family:'JetBrains Mono',monospace;color:var(--lg-orange-soft);font-size:.8rem;}
+.bar {height:4px;background:rgba(255,255,255,.07);border-radius:4px;overflow:hidden;}
+.bar > i {
+  display:block;height:100%;border-radius:4px;
+  background:linear-gradient(90deg,var(--lg-orange-deep),var(--lg-orange-soft));
+  box-shadow:0 0 10px rgba(255,138,31,.55);
+}
+
+/* ---------- Upload ---------- */
+div[data-testid="stFileUploader"] {background:transparent;}
 [data-testid="stFileUploaderDropzone"] {
- background:#FFFFFF!important;border:1px dashed #AAB7D8!important;border-radius:12px!important;
+  background:var(--lg-panel)!important;
+  border:1.5px dashed rgba(255,138,31,.45)!important;
+  border-radius:16px!important;padding:22px!important;
+  box-shadow:inset 0 0 40px rgba(255,138,31,.04);
+  transition:all .2s ease;
 }
-[data-testid="stFileUploaderDropzone"] * {color:#465477!important;}
+[data-testid="stFileUploaderDropzone"]:hover {
+  border-color:var(--lg-orange)!important;
+  box-shadow:inset 0 0 40px rgba(255,138,31,.08),0 0 26px rgba(255,138,31,.12);
+}
+[data-testid="stFileUploaderDropzone"] * {color:#B9C2D6!important;}
+[data-testid="stFileUploaderDropzone"] svg {fill:var(--lg-orange)!important;}
+
+/* ---------- Buttons ---------- */
+.stButton>button, .stDownloadButton>button,
 [data-testid="stFileUploaderDropzone"] button {
- background:#3D52A0!important;color:#FFFFFF!important;border:1px solid #3D52A0!important;
- border-radius:9px!important;font-weight:700!important;
+  background:rgba(255,138,31,.10)!important;
+  color:var(--lg-orange-soft)!important;
+  border:1px solid rgba(255,138,31,.50)!important;
+  border-radius:10px!important;font-weight:600!important;letter-spacing:.3px;
+  transition:all .18s ease!important;
 }
-[data-testid="stFileUploaderDropzone"] button * {color:#FFFFFF!important;fill:#FFFFFF!important;}
+.stButton>button *, .stDownloadButton>button *,
+[data-testid="stFileUploaderDropzone"] button * {color:inherit!important;}
+.stButton>button:hover, .stDownloadButton>button:hover,
+[data-testid="stFileUploaderDropzone"] button:hover {
+  background:linear-gradient(135deg,var(--lg-orange-deep),var(--lg-orange))!important;
+  color:#0A0D14!important;border-color:var(--lg-orange-soft)!important;
+  box-shadow:0 0 22px rgba(255,138,31,.45)!important;
+  transform:translateY(-1px);
+}
+.stButton>button:disabled {opacity:.4;}
 
+/* ---------- Tabs ---------- */
 .stTabs [data-baseweb="tab-list"] {
- gap:12px;background:#E5EAF8;border:1px solid #D8E0F2;
- border-radius:12px;padding:5px;
+  gap:6px;background:var(--lg-panel);border:1px solid var(--lg-border);
+  border-radius:12px;padding:5px;
 }
-.stTabs [data-baseweb="tab"] {color:#52617F;font-weight:600;}
+.stTabs [data-baseweb="tab"] {color:var(--lg-muted)!important;font-weight:600;border-radius:8px;}
 .stTabs [aria-selected="true"] {
- color:#FFFFFF!important;background:#3D52A0!important;border-radius:8px;
+  color:var(--lg-orange-soft)!important;background:rgba(255,138,31,.12)!important;
+  box-shadow:inset 0 0 0 1px rgba(255,138,31,.35);
 }
-.stButton>button,.stDownloadButton>button {
- background:#3D52A0;color:#FFFFFF;border:1px solid #3D52A0;
- border-radius:9px;font-weight:700;transition:all 160ms ease;
-}
-.stButton>button:hover,.stDownloadButton>button:hover {
- background:#30458E;color:#FFFFFF;border-color:#30458E;
- box-shadow:0 5px 14px rgba(61,82,160,.18);
-}
-.stButton>button:disabled {background:#AAB7D8;color:#FFFFFF;border-color:#AAB7D8;}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {display:none;}
 
+/* ---------- Inputs / selects ---------- */
 div[data-baseweb="select"]>div,
 div[data-baseweb="input"]>div,
 div[data-baseweb="textarea"]>div {
- background:#FFFFFF!important;border:1px solid #C9D3E8!important;border-radius:9px;
+  background:var(--lg-panel-solid)!important;
+  border:1px solid rgba(255,255,255,.10)!important;
+  border-radius:10px!important;
+  transition:border-color .15s ease,box-shadow .15s ease;
 }
-div[data-baseweb="select"] *,
-div[data-baseweb="input"] *,
-div[data-baseweb="textarea"] * {color:#26324A!important;}
-[data-baseweb="popover"],[data-baseweb="menu"],[role="listbox"] {
- background:#FFFFFF!important;color:#26324A!important;
+div[data-baseweb="select"]>div:hover,
+div[data-baseweb="input"]>div:focus-within {
+  border-color:rgba(255,138,31,.55)!important;
+  box-shadow:0 0 0 3px rgba(255,138,31,.10);
 }
-[role="option"] {background:#FFFFFF!important;color:#26324A!important;}
-[role="option"]:hover,[aria-selected="true"][role="option"] {
- background:#E5EAF8!important;color:#263B78!important;
+div[data-baseweb="select"] *, div[data-baseweb="input"] *, div[data-baseweb="textarea"] *,
+.stApp input, .stApp textarea {
+  color:var(--lg-text)!important;-webkit-text-fill-color:var(--lg-text)!important;
 }
-
-.stAlert {background:#FFFFFF;border-radius:10px;border:1px solid #DCE2F0;}
-[data-testid="stDataFrame"] {
- background:#FFFFFF!important;color-scheme:light!important;
- border:1px solid #DCE2F0;border-radius:10px;overflow:hidden;
- --gdg-bg-cell:#FFFFFF;
- --gdg-bg-cell-medium:#F7F8FC;
- --gdg-bg-header:#E5EAF8;
- --gdg-bg-header-hover:#DCE4F7;
- --gdg-text-dark:#222A3A;
- --gdg-text-medium:#4F5B73;
- --gdg-text-light:#66718A;
- --gdg-border-color:#DCE2F0;
- --gdg-accent-color:#3D52A0;
+div[data-baseweb="select"] svg {fill:var(--lg-orange)!important;}
+[data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"] {
+  background:#101626!important;border:1px solid rgba(255,138,31,.25)!important;
+  border-radius:12px!important;box-shadow:0 18px 40px rgba(0,0,0,.6)!important;
 }
-[data-testid="stExpander"] {background:rgba(255,255,255,.86);border:1px solid #DCE2F0;border-radius:11px;}
-hr {border-color:#DCE2F0;}
-footer {visibility:hidden;}
-
-/* =========================================================
-   ACCESSIBILITY / CONTRAST OVERRIDES
-   Visual-only rules. No application behaviour is modified.
-   ========================================================= */
-
-/* Global default text on the light canvas */
-.stApp,
-.stApp div,
-.stApp span,
-.stApp li,
-.stApp p,
-.stApp label,
-.stApp small,
-.stApp summary {
-    color: #26324A;
+[data-baseweb="popover"] *, [role="option"] {
+  color:var(--lg-text)!important;-webkit-text-fill-color:var(--lg-text)!important;
+  background-color:transparent;
+}
+[role="option"]:hover, [aria-selected="true"][role="option"] {
+  background:rgba(255,138,31,.14)!important;
 }
 
-/* Headings and markdown content */
-.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5,
-.stApp [data-testid="stMarkdownContainer"] h1,
-.stApp [data-testid="stMarkdownContainer"] h2,
-.stApp [data-testid="stMarkdownContainer"] h3,
-.stApp [data-testid="stMarkdownContainer"] h4,
-.stApp [data-testid="stMarkdownContainer"] strong,
-.stApp [data-testid="stMarkdownContainer"] b {
-    color: #202A40 !important;
-    opacity: 1 !important;
+/* Radio / checkbox / slider */
+[data-testid="stRadio"] label p {color:#C3CBDB!important;}
+[data-testid="stRadio"] [role="radiogroup"] {gap:.4rem;}
+div[data-baseweb="slider"] [role="slider"] {
+  background:var(--lg-orange)!important;box-shadow:0 0 14px rgba(255,138,31,.7);
 }
-.stApp [data-testid="stMarkdownContainer"] p,
-.stApp [data-testid="stMarkdownContainer"] li,
-.stApp [data-testid="stCaptionContainer"] p,
-.stApp .stCaption,
-.stApp small,
-.stApp label,
-.stApp [data-testid="stWidgetLabel"] p,
-.stApp [data-testid="stWidgetLabel"] span {
-    color: #46536D !important;
-    opacity: 1 !important;
-}
+[data-testid="stSliderTickBarMin"], [data-testid="stSliderTickBarMax"],
+[data-testid="stThumbValue"] {color:var(--lg-orange-soft)!important;}
 
-/* Sidebar is also light: enforce dark readable copy */
-.stApp [data-testid="stSidebar"],
-.stApp [data-testid="stSidebar"] * {
-    color: #26324A !important;
+/* ---------- Alerts ---------- */
+[data-testid="stAlert"] {
+  background:rgba(255,138,31,.06)!important;
+  border:1px solid rgba(255,138,31,.22)!important;
+  border-left:3px solid var(--lg-orange)!important;
+  border-radius:12px!important;
 }
-.stApp [data-testid="stSidebar"] [data-testid="stCaptionContainer"] *,
-.stApp [data-testid="stSidebar"] small {
-    color: #52617B !important;
+[data-testid="stAlert"] > div {background:transparent!important;}
+[data-testid="stAlert"] *, [data-testid="stAlert"] p {color:#E3E8F3!important;}
+[data-testid="stAlert"] svg {fill:var(--lg-orange)!important;}
+[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) {
+  background:rgba(45,212,167,.06)!important;border-color:rgba(45,212,167,.25)!important;border-left-color:var(--lg-green)!important;
 }
+[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) svg {fill:var(--lg-green)!important;}
+[data-testid="stAlert"]:has([data-testid="stAlertContentError"]) {
+  background:rgba(255,77,109,.07)!important;border-color:rgba(255,77,109,.28)!important;border-left-color:var(--lg-red)!important;
+}
+[data-testid="stAlert"]:has([data-testid="stAlertContentError"]) svg {fill:var(--lg-red)!important;}
+[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) {
+  background:rgba(92,200,255,.05)!important;border-color:rgba(92,200,255,.22)!important;border-left-color:var(--lg-cyan)!important;
+}
+[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) svg {fill:var(--lg-cyan)!important;}
 
-/* Inputs: text, placeholders, selected values, icons */
-.stApp input,
-.stApp textarea,
-.stApp [role="combobox"],
-.stApp [data-baseweb="select"] *,
-.stApp [data-baseweb="input"] *,
-.stApp [data-baseweb="textarea"] *,
-.stApp [data-testid="stNumberInput"] *,
-.stApp [data-testid="stDateInput"] *,
-.stApp [data-testid="stTimeInput"] * {
-    color: #202A40 !important;
-    -webkit-text-fill-color: #202A40 !important;
-    opacity: 1 !important;
+/* ---------- Expanders ---------- */
+[data-testid="stExpander"] {
+  background:var(--lg-panel)!important;border:1px solid var(--lg-border)!important;
+  border-radius:14px!important;overflow:hidden;backdrop-filter:blur(8px);
 }
-.stApp input::placeholder,
-.stApp textarea::placeholder,
-.stApp [data-baseweb="select"] input::placeholder {
-    color: #69758C !important;
-    -webkit-text-fill-color: #69758C !important;
-    opacity: 1 !important;
-}
-.stApp [data-baseweb="select"] svg,
-.stApp [data-baseweb="input"] svg {
-    fill: #3D52A0 !important;
-    color: #3D52A0 !important;
-}
+[data-testid="stExpander"] details, [data-testid="stExpander"] summary {background:transparent!important;}
+[data-testid="stExpander"] summary * {color:#E3E8F3!important;font-weight:600;}
+[data-testid="stExpander"] summary:hover * {color:var(--lg-orange-soft)!important;}
+[data-testid="stExpander"] svg {fill:var(--lg-orange)!important;}
 
-/* Dropdown menus rendered in a portal */
-[data-baseweb="popover"],
-[data-baseweb="popover"] *,
-[data-baseweb="menu"],
-[data-baseweb="menu"] *,
-[role="listbox"],
-[role="listbox"] *,
-[role="option"] {
-    color: #202A40 !important;
-    -webkit-text-fill-color: #202A40 !important;
-    opacity: 1 !important;
+/* ---------- Tables / dataframes ---------- */
+[data-testid="stDataFrame"], [data-testid="stTable"] {
+  background:var(--lg-panel)!important;
+  border:1px solid var(--lg-border);border-radius:14px;overflow:hidden;
+  color-scheme:dark!important;
+  --gdg-bg-cell:#0D121E;
+  --gdg-bg-cell-medium:#111827;
+  --gdg-bg-header:#151C2E;
+  --gdg-bg-header-hover:#1B2438;
+  --gdg-bg-header-has-focus:#1B2438;
+  --gdg-text-dark:#E8ECF4;
+  --gdg-text-medium:#B3BDD0;
+  --gdg-text-light:#8E98AE;
+  --gdg-text-header:#FFB454;
+  --gdg-border-color:rgba(255,255,255,.07);
+  --gdg-accent-color:#FF8A1F;
+  --gdg-accent-light:rgba(255,138,31,.16);
+  --gdg-link-color:#FFB454;
+  --gdg-bg-bubble:#1B2438;
 }
-[role="option"]:hover,
-[aria-selected="true"][role="option"] {
-    background: #E5EAF8 !important;
-    color: #263B78 !important;
+.stApp table, .stApp thead, .stApp tbody, .stApp tr, .stApp td {
+  background-color:#0D121E;color:#D5DBE8!important;border-color:rgba(255,255,255,.07)!important;
 }
+.stApp th {background:#151C2E!important;color:var(--lg-orange-soft)!important;font-weight:600!important;}
 
-/* Buttons: white text only on saturated indigo backgrounds */
-.stApp .stButton button,
-.stApp .stDownloadButton button,
-.stApp [data-testid="stFileUploaderDropzone"] button,
-.stApp button[kind="primary"] {
-    background: #344A91 !important;
-    border-color: #344A91 !important;
-    color: #FFFFFF !important;
-    -webkit-text-fill-color: #FFFFFF !important;
-    opacity: 1 !important;
+/* ---------- Charts as glass cards ---------- */
+[data-testid="stPlotlyChart"] {
+  background:var(--lg-panel);
+  backdrop-filter:blur(8px);
+  border:1px solid var(--lg-border);
+  border-radius:16px;padding:8px 6px 2px;
+  box-shadow:0 10px 30px rgba(0,0,0,.28);
 }
-.stApp .stButton button *,
-.stApp .stDownloadButton button *,
-.stApp [data-testid="stFileUploaderDropzone"] button *,
-.stApp button[kind="primary"] * {
-    color: #FFFFFF !important;
-    -webkit-text-fill-color: #FFFFFF !important;
-    fill: #FFFFFF !important;
-}
-.stApp .stButton button:disabled,
-.stApp .stDownloadButton button:disabled {
-    background: #6679B2 !important;
-    border-color: #6679B2 !important;
-    color: #FFFFFF !important;
-}
+.stApp .modebar {background:transparent!important;}
+.stApp .modebar-btn path {fill:#7C879E!important;}
+.stApp .modebar-btn:hover path {fill:var(--lg-orange)!important;}
 
-/* Metrics: dark labels and strong indigo values on white cards */
-.stApp [data-testid="stMetric"],
-.stApp [data-testid="stMetric"] * {
-    color: #26324A !important;
-}
-.stApp [data-testid="stMetricLabel"],
-.stApp [data-testid="stMetricLabel"] * {
-    color: #52617B !important;
-    opacity: 1 !important;
-}
-.stApp [data-testid="stMetricValue"],
-.stApp [data-testid="stMetricValue"] * {
-    color: #344A91 !important;
-    opacity: 1 !important;
-}
-.stApp [data-testid="stMetricDelta"] * {
-    color: #286B56 !important;
-}
-
-/* Alerts, status boxes and notification content */
-.stApp [data-testid="stAlert"],
-.stApp [data-testid="stAlert"] *,
-.stApp [data-testid="stNotification"],
-.stApp [data-testid="stNotification"] * {
-    color: #26324A !important;
-    opacity: 1 !important;
-}
-.stApp [data-testid="stAlert"] a {
-    color: #344A91 !important;
-    text-decoration: underline;
-}
-
-/* Expanders and their collapsed/expanded labels */
-.stApp [data-testid="stExpander"],
-.stApp [data-testid="stExpander"] *,
-.stApp details,
-.stApp details summary {
-    color: #26324A !important;
-    opacity: 1 !important;
-}
-.stApp [data-testid="stExpander"] svg,
-.stApp details summary svg {
-    fill: #344A91 !important;
-    color: #344A91 !important;
-}
-
-/* Tabs: dark inactive text, white active text on indigo */
-.stApp [data-baseweb="tab"] {
-    color: #46536D !important;
-    opacity: 1 !important;
-}
-.stApp [data-baseweb="tab"][aria-selected="true"] {
-    background: #344A91 !important;
-    color: #FFFFFF !important;
-}
-.stApp [data-baseweb="tab"][aria-selected="true"] * {
-    color: #FFFFFF !important;
-}
-
-/* Dataframes: enforce the light grid's own text and surface tokens */
-.stApp [data-testid="stDataFrame"] {
-    color-scheme: light !important;
-    --gdg-bg-cell: #FFFFFF !important;
-    --gdg-bg-cell-medium: #F7F8FC !important;
-    --gdg-bg-header: #E5EAF8 !important;
-    --gdg-bg-header-hover: #DCE4F7 !important;
-    --gdg-bg-bubble: #EEF1FA !important;
-    --gdg-text-dark: #202A40 !important;
-    --gdg-text-medium: #34415A !important;
-    --gdg-text-light: #52617B !important;
-    --gdg-text-header: #263B78 !important;
-    --gdg-border-color: #D5DDED !important;
-    --gdg-accent-color: #344A91 !important;
-    --gdg-link-color: #344A91 !important;
-}
-.stApp table,
-.stApp thead,
-.stApp tbody,
-.stApp tr,
-.stApp th,
-.stApp td {
-    background-color: #FFFFFF;
-    color: #26324A !important;
-    border-color: #D5DDED !important;
-}
-.stApp th {
-    background: #E5EAF8 !important;
-    color: #263B78 !important;
-    font-weight: 700 !important;
-}
-
-/* Plotly SVG/canvas labels and toolbar */
-.stApp .js-plotly-plot,
-.stApp .js-plotly-plot text,
-.stApp .js-plotly-plot .xtick text,
-.stApp .js-plotly-plot .ytick text,
-.stApp .js-plotly-plot .legend text,
-.stApp .js-plotly-plot .gtitle,
-.stApp .js-plotly-plot .annotation-text {
-    color: #26324A !important;
-    fill: #26324A !important;
-}
-.stApp .modebar {background: rgba(255,255,255,.96) !important;}
-.stApp .modebar-btn path {fill: #46536D !important;}
-.stApp .modebar-btn:hover path {fill: #344A91 !important;}
-
-/* File uploader: readable help text, filename and drag/drop copy */
-.stApp [data-testid="stFileUploader"] *,
-.stApp [data-testid="stFileUploaderDropzone"] * {
-    color: #46536D !important;
-}
-.stApp [data-testid="stFileUploaderDropzone"] button,
-.stApp [data-testid="stFileUploaderDropzone"] button * {
-    color: #FFFFFF !important;
-    -webkit-text-fill-color: #FFFFFF !important;
-}
-
-/* Links and keyboard focus */
-.stApp a {color: #344A91 !important;}
-.stApp a:hover {color: #263B78 !important;}
-.stApp :focus-visible {
-    outline: 2px solid #344A91 !important;
-    outline-offset: 2px !important;
-}
-
-
-/* ---------- Final component-level contrast fixes ---------- */
-
-/* Streamlit info/status panels intentionally use a dark navy surface:
-   therefore all text and icons inside them must be light. */
-.stApp [data-testid="stAlert"],
-.stApp [data-testid="stAlert"] > div,
-.stApp [data-testid="stAlert"] p,
-.stApp [data-testid="stAlert"] span,
-.stApp [data-testid="stAlert"] div,
-.stApp [data-testid="stAlert"] svg {
-    background-color: #202D42 !important;
-    color: #F7F9FF !important;
-    -webkit-text-fill-color: #F7F9FF !important;
-    fill: #F7F9FF !important;
-    opacity: 1 !important;
-}
-.stApp [data-testid="stAlert"] a {
-    color: #B9CBFF !important;
-    -webkit-text-fill-color: #B9CBFF !important;
-}
-
-/* Dataset classification and analysis-mode controls use light surfaces. */
-.stApp [data-testid="stSelectbox"] [data-baseweb="select"] > div,
-.stApp [data-testid="stMultiSelect"] [data-baseweb="select"] > div,
-.stApp [data-testid="stSelectbox"] [data-baseweb="select"] > div > div,
-.stApp [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div {
-    background: #FFFFFF !important;
-    border-color: #AAB7D1 !important;
-    color: #202A40 !important;
-}
-.stApp [data-testid="stSelectbox"] [data-baseweb="select"] *,
-.stApp [data-testid="stMultiSelect"] [data-baseweb="select"] * {
-    color: #202A40 !important;
-    -webkit-text-fill-color: #202A40 !important;
-    opacity: 1 !important;
-}
-.stApp [data-testid="stSelectbox"] svg,
-.stApp [data-testid="stMultiSelect"] svg {
-    fill: #344A91 !important;
-    color: #344A91 !important;
-}
-
-/* Expander headers and bodies: white surface, dark readable text. */
-.stApp [data-testid="stExpander"] details,
-.stApp [data-testid="stExpander"] summary,
-.stApp [data-testid="stExpander"] summary:hover,
-.stApp [data-testid="stExpander"] > details > div {
-    background: #FFFFFF !important;
-    color: #202A40 !important;
-    -webkit-text-fill-color: #202A40 !important;
-}
-.stApp [data-testid="stExpander"] summary *,
-.stApp [data-testid="stExpander"] summary p,
-.stApp [data-testid="stExpander"] summary span {
-    color: #202A40 !important;
-    -webkit-text-fill-color: #202A40 !important;
-    opacity: 1 !important;
-}
-
-/* Dataframe's canvas renderer reads these theme tokens from its host.
-   This keeps the grid light with dark body text and a pale indigo header. */
-.stApp [data-testid="stDataFrame"] {
-    background: #FFFFFF !important;
-    color-scheme: light !important;
-    --gdg-bg-cell: #FFFFFF;
-    --gdg-bg-cell-medium: #F7F8FC;
-    --gdg-bg-cell-light: #FFFFFF;
-    --gdg-bg-header: #E5EAF8;
-    --gdg-bg-header-hover: #DCE4F7;
-    --gdg-bg-header-hasFocus: #DCE4F7;
-    --gdg-bg-header-hasFocus-hover: #DCE4F7;
-    --gdg-text-dark: #202A40;
-    --gdg-text-medium: #34415A;
-    --gdg-text-light: #52617B;
-    --gdg-text-header: #263B78;
-    --gdg-border-color: #D5DDED;
-    --gdg-accent-color: #344A91;
-    --gdg-link-color: #344A91;
-    --gdg-header-font-style: 600 13px Inter, sans-serif;
-    --gdg-font-style: 13px Inter, sans-serif;
-}
-.stApp [data-testid="stDataFrame"] canvas {
-    color-scheme: light !important;
-}
-
-/* Ensure labels above controls remain dark on the pale page. */
-.stApp [data-testid="stSelectbox"] label,
-.stApp [data-testid="stMultiSelect"] label,
-.stApp [data-testid="stRadio"] label,
-.stApp [data-testid="stCheckbox"] label {
-    color: #26324A !important;
-    opacity: 1 !important;
-}
+/* ---------- Misc ---------- */
+.stSpinner > div {border-top-color:var(--lg-orange)!important;}
+.stApp :focus-visible {outline:2px solid var(--lg-orange)!important;outline-offset:2px!important;}
+code {color:var(--lg-orange-soft)!important;background:rgba(255,138,31,.08)!important;border-radius:5px;}
 
 </style>
 """, unsafe_allow_html=True)
+
+
+# --------------------------------------------------
+# PLOTLY THEME (applied automatically to every chart)
+# --------------------------------------------------
+
+LG_COLORWAY = ["#FF8A1F", "#8B7BFF", "#5CC8FF", "#2DD4A7", "#FFC857", "#FF4D6D"]
+
+# Old light-theme colours (and plotly defaults) -> new neon palette
+LG_COLOR_MAP = {
+    "#C75C72": "#FF4D6D",  # critical
+    "#3D52A0": "#FF8A1F",  # primary / high
+    "#7091E6": "#FFB454",
+    "#8697C4": "#8B7BFF",
+    "#ADBBDA": "#5CC8FF",
+    "#C58B3B": "#FFC857",  # moderate / warning
+    "#4F927B": "#2DD4A7",  # low / safe
+    "#F7F8FC": "#E8ECF4",
+    "#636EFA": "#FF8A1F",
+    "#EF553B": "#FF4D6D",
+    "#00CC96": "#2DD4A7",
+    "#AB63FA": "#8B7BFF",
+    "#FFA15A": "#FFC857",
+    "#19D3F3": "#5CC8FF",
+    "#FF6692": "#FF7AA8",
+    "#B6E880": "#9BE564",
+    "#FF97FF": "#C79BFF",
+    "#FECB52": "#FFE08A",
+}
+
+
+def _lg_remap(value):
+    if isinstance(value, str):
+        return LG_COLOR_MAP.get(value.upper(), value)
+    if isinstance(value, (list, tuple)):
+        return [_lg_remap(v) for v in value]
+    return value
+
+
+def apply_lg_theme(fig):
+    """Restyle any Plotly figure to the LeakGuard neon-noir look."""
+    for trace in fig.data:
+        try:
+            marker = getattr(trace, "marker", None)
+            if marker is not None:
+                if hasattr(marker, "color") and isinstance(marker.color, (str, list, tuple)):
+                    marker.color = _lg_remap(marker.color)
+                if hasattr(marker, "colors") and marker.colors is not None:
+                    marker.colors = _lg_remap(list(marker.colors))
+                line = getattr(marker, "line", None)
+                if line is not None and isinstance(getattr(line, "color", None), str):
+                    line.color = _lg_remap(line.color)
+            tline = getattr(trace, "line", None)
+            if tline is not None and isinstance(getattr(tline, "color", None), str):
+                tline.color = _lg_remap(tline.color)
+        except Exception:
+            pass
+
+    if any(getattr(t, "type", "") == "heatmap" for t in fig.data):
+        fig.update_coloraxes(
+            colorscale=[[0, "#0B1020"], [0.5, "#6B3A12"], [1, "#FF8A1F"]],
+            colorbar=dict(outlinewidth=0, tickfont=dict(color="#9AA4B8")),
+        )
+
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        colorway=LG_COLORWAY,
+        font=dict(family="Inter, sans-serif", color="#B3BDD0"),
+        title_font=dict(family="Space Grotesk, sans-serif", color="#FFFFFF", size=16),
+        legend=dict(font=dict(color="#B3BDD0"), bgcolor="rgba(0,0,0,0)"),
+        hoverlabel=dict(
+            bgcolor="#141A2A", bordercolor="#FF8A1F",
+            font=dict(family="Inter, sans-serif", color="#FFFFFF"),
+        ),
+    )
+    axis_style = dict(
+        gridcolor="rgba(255,255,255,.06)",
+        zerolinecolor="rgba(255,255,255,.12)",
+        linecolor="rgba(255,255,255,.10)",
+        tickfont=dict(color="#8E98AE"),
+        title_font=dict(color="#9AA4B8"),
+    )
+    fig.update_xaxes(**axis_style)
+    fig.update_yaxes(**axis_style)
+    return fig
+
+
+_original_plotly_chart = st.plotly_chart
+
+
+def _themed_plotly_chart(fig, *args, **kwargs):
+    try:
+        apply_lg_theme(fig)
+    except Exception:
+        pass
+    kwargs.setdefault("theme", None)  # use our theme, not Streamlit's
+    return _original_plotly_chart(fig, *args, **kwargs)
+
+
+st.plotly_chart = _themed_plotly_chart
+
 
 
 # --------------------------------------------------
@@ -560,77 +559,149 @@ def prepare_dataframe(df):
             if converted.notna().mean() >= 0.85:
                 df[col] = converted
 
+    aliases = {
+        "transaction_id": ["txn_id", "transaction_no", "transaction_number", "invoice_id", "invoice_no", "invoice_number", "bill_no", "voucher_no", "reference_no", "payment_id"],
+        "date": ["transaction_date", "invoice_date", "bill_date", "payment_date", "posting_date", "document_date"],
+        "vendor_name": ["supplier", "supplier_name", "vendor", "merchant", "party_name", "payee", "customer_name"],
+        "vendor_id": ["supplier_id", "vendor_code", "supplier_code", "party_code"],
+        "product_name": ["item", "item_name", "product", "description", "material_name"],
+        "product_id": ["item_id", "sku", "item_code", "product_code", "material_code"],
+        "quantity": ["qty", "units", "item_quantity", "billed_qty", "ordered_quantity"],
+        "unit_price": ["rate", "price", "price_per_unit", "unit_rate", "item_rate", "cost_per_unit"],
+        "total_amount": ["amount", "invoice_amount", "invoice_value", "transaction_amount", "payment_amount", "net_amount", "grand_total", "line_total", "total_value", "value"],
+    }
+    for canonical, alternatives in aliases.items():
+        if canonical not in df.columns:
+            source = next((name for name in alternatives if name in df.columns), None)
+            if source:
+                df[canonical] = df[source]
     return df
 
 
 def detect_dataset_type(df):
-    columns = set(df.columns)
-
-    transaction_signals = {
-        "transaction_id",
-        "vendor_id",
-        "vendor_name",
-        "supplier_id",
-        "supplier_name",
-        "invoice_id",
-        "invoice_number",
-        "unit_price",
-        "total_amount",
-        "quantity"
-    }
-
-    inventory_signals = {
-        "opening_stock",
-        "purchased_quantity",
-        "received_quantity",
-        "sold_quantity",
-        "closing_stock"
-    }
-
-    transaction_score = len(columns & transaction_signals)
+    columns = {str(c).strip().lower() for c in df.columns}
+    transaction_signals = {"transaction_id", "vendor_id", "vendor_name", "date", "supplier_id", "supplier_name", "invoice_id", "invoice_number", "unit_price", "total_amount", "quantity", "product_id", "product_name"}
+    inventory_signals = {"opening_stock", "purchased_quantity", "received_quantity", "sold_quantity", "closing_stock"}
     inventory_score = len(columns & inventory_signals)
-
-    fdi_signals = {
-        "rank", "name", "cumulative_usd_million",
-        "cumulative_inr_crore", "share_percent"
-    }
-    fdi_score = len(columns & fdi_signals)
-
-    if transaction_score >= 4 and {
-        "quantity", "unit_price", "total_amount"
-    }.issubset(columns):
-        return "Financial Transactions"
-
+    year_columns = [c for c in columns if re.fullmatch(r"(?:19|20)\d{2}(?:\.0)?", str(c))]
+    has_country = bool({"country_name", "country", "country_code"} & columns)
+    has_indicator = "indicator_name" in columns or "indicator_code" in columns
+    indicator_text = " ".join(df["indicator_name"].dropna().astype(str).head(5).tolist()).lower() if "indicator_name" in df.columns else ""
+    if has_country and has_indicator and len(year_columns) >= 3 and ("foreign direct investment" in indicator_text or "fdi" in indicator_text):
+        return "FDI Dataset"
     if inventory_score >= 3:
         return "Inventory Data"
-
-    if {"name", "cumulative_usd_million"}.issubset(columns) and fdi_score >= 3:
-        return "FDI Dataset"
-
+    has_amount = "total_amount" in columns
+    has_context = bool(columns & {"transaction_id", "vendor_id", "vendor_name", "date", "product_id", "product_name", "invoice_id", "invoice_number"})
+    if {"quantity", "unit_price", "total_amount"}.issubset(columns) or (has_amount and has_context):
+        return "Financial Transactions"
     return "General Dataset"
-
 
 def money(value):
     return f"₹{value:,.2f}"
 
 
 
-def render_transaction_detection(df):
+def render_ai_insight(summary, signal_counts):
+    """AI Insight panel — every figure is computed from the real detection results."""
+    total = max(int(summary.get("transactions", 0) or 0), 1)
+    flagged = int(summary.get("flagged", 0) or 0)
+    critical = int(summary.get("critical", 0) or 0)
+    exposure = float(summary.get("potential_exposure", 0) or 0)
+    share = flagged / total * 100
+
+    if critical > 0:
+        badge, badge_cls = "High Impact", ""
+        title = f"{critical:,} critical finding{'s' if critical != 1 else ''} need review first"
+    elif flagged > 0:
+        badge, badge_cls = "Moderate Impact", ""
+        title = f"{flagged:,} records are worth a closer look"
+    else:
+        badge, badge_cls = "Nominal", "ok"
+        title = "No records reached the review threshold"
+
+    body = (
+        f"<b>{flagged:,}</b> of <b>{total:,}</b> transactions (<b>{share:.1f}%</b>) entered the "
+        f"review queue, with an estimated potential exposure of <b>{money(exposure)}</b>. "
+        "These are prioritisation signals, not proof of fraud or confirmed loss."
+    )
+
+    labels = [
+        ("rule_based", "Business rules"),
+        ("iqr", "IQR statistics"),
+        ("isolation_forest", "Isolation Forest"),
+        ("random_forest", "Random Forest"),
+    ]
+    rows = []
+    for key, label in sorted(labels, key=lambda kv: -int(signal_counts.get(kv[0], 0) or 0)):
+        count = int(signal_counts.get(key, 0) or 0)
+        pct = min(100.0, count / total * 100)
+        rows.append(
+            f'<div class="factor"><div class="factor-row"><span>{label}</span>'
+            f'<span class="val">{count:,} flagged · {pct:.1f}%</span></div>'
+            f'<div class="bar"><i style="width:{max(pct, 2 if count else 0):.1f}%"></i></div></div>'
+        )
+
+    st.markdown(
+        f"""
+<div class="ai-panel">
+  <div>
+    <div class="ai-head"><span class="spark">✦</span><span class="ttl">AI Insight</span>
+      <span class="ai-badge {badge_cls}">{badge}</span></div>
+    <div class="ai-title">{title}</div>
+    <div class="ai-body">{body}</div>
+  </div>
+  <div>
+    <div class="ai-sub">Top contributing signals</div>
+    {''.join(rows)}
+  </div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
+
+
+
+def render_transaction_detection(df, labelled_df=None):
     """Run the hybrid engine and render an explainable transaction review dashboard."""
     st.subheader("Hybrid financial leakage detection")
     st.caption(
-        "Combines deterministic business rules, IQR outlier checks and Isolation Forest. "
+        "Combines deterministic business rules, IQR outlier checks, Isolation Forest and "
+        "Random Forest pattern learning from the same uploaded dataset. "
         "Flags are review signals, not proof of fraud or confirmed loss."
     )
 
     try:
+        # ------------------------------------------
+        # EXISTING DETECTION ENGINE
+        # ------------------------------------------
         results, metadata = detect_leakage(df)
+
+        # ------------------------------------------
+        # RANDOM FOREST INTEGRATION
+        # ------------------------------------------
+        results, rf_status = add_random_forest_results(
+            results,
+            labelled_df
+        )
+
+        metadata = dict(metadata or {})
+        metadata["random_forest"] = rf_status
+
+        signal_counts = dict(metadata.get("signal_counts", {}))
+        signal_counts["random_forest"] = int(results["rf_flag"].fillna(False).astype(bool).sum())
+        metadata["signal_counts"] = signal_counts
+
+        # ------------------------------------------
+        # EXISTING SUMMARY
+        # ------------------------------------------
         summary = detection_summary(results)
+
     except Exception as error:
         st.error(f"Transaction detection could not run: {error}")
         st.info(
-            "Check that the uploaded table contains transaction fields such as "
-            "quantity, unit_price and total_amount."
+            "Check that the uploaded table contains transaction fields "
+            "such as quantity, unit_price and total_amount."
         )
         return
 
@@ -640,6 +711,31 @@ def render_transaction_detection(df):
     k2.metric("Records for review", f"{summary['flagged']:,}")
     k3.metric("Critical findings", f"{summary.get('critical', 0):,}")
     k4.metric("Estimated potential exposure", money(summary.get('potential_exposure', 0)))
+
+    render_ai_insight(summary, metadata.get("signal_counts", {}))
+
+    # --------------------------------------------------
+    # RANDOM FOREST STATUS
+    # --------------------------------------------------
+    st.divider()
+    st.markdown("#### Random Forest — automatic pattern learning")
+
+    if rf_status.get("status") in {"trained", "weakly_supervised"}:
+        rf_col1, rf_col2, rf_col3 = st.columns(3)
+        rf_col1.metric("Training records", f"{rf_status.get('training_rows', 0):,}")
+        rf_col2.metric("Provisional anomaly examples", f"{rf_status.get('leakage_rows', 0):,}")
+        rf_col3.metric("Baseline examples", f"{rf_status.get('legitimate_rows', 0):,}")
+        st.success(
+            "Random Forest is active. It learned provisional patterns from this uploaded dataset and the existing detection signals."
+        )
+        st.caption(
+            "This is a model-generated anomaly score based on provisional labels from the rules, IQR and Isolation Forest. It is not a validated probability of fraud. Review flagged records before taking action."
+        )
+    else:
+        st.info(rf_status.get(
+            "message",
+            "Automatic Random Forest pattern learning needs enough clear examples from the other detection signals. Existing detection results remain available."
+        ))
 
     st.caption(
         f"Average prioritisation score: {summary.get('mean_risk_score', 0):.1f}/100. "
@@ -672,7 +768,7 @@ def render_transaction_detection(df):
             plot_bgcolor="#FFFFFF",
             showlegend=False,
         )
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, use_container_width=True)
 
         selected_score_band = None
         if "risk_score" in results.columns:
@@ -721,7 +817,7 @@ def render_transaction_detection(df):
                 )
                 score_event = st.plotly_chart(
                     score_fig,
-                    width="stretch",
+                    use_container_width=True,
                     key="interactive_risk_score_bands",
                     on_select="rerun",
                     selection_mode="points",
@@ -753,6 +849,7 @@ def render_transaction_detection(df):
             {"Method": "Business rules", "Records": signal_counts.get("rule_based", 0)},
             {"Method": "IQR statistics", "Records": signal_counts.get("iqr", 0)},
             {"Method": "Isolation Forest", "Records": signal_counts.get("isolation_forest", 0)},
+            {"Method": "Random Forest", "Records": signal_counts.get("random_forest", 0)},
         ])
         fig = px.bar(
             signal_data,
@@ -766,7 +863,7 @@ def render_transaction_detection(df):
             paper_bgcolor="#FFFFFF",
             plot_bgcolor="#FFFFFF",
         )
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, use_container_width=True)
         st.caption("Counts can overlap because one transaction may be flagged by multiple methods.")
 
     # --------------------------------------------------
@@ -818,7 +915,7 @@ def render_transaction_detection(df):
                 yaxis=dict(gridcolor="#E3E7F0", title="Recorded value"),
                 margin=dict(l=15, r=15, t=55, b=15),
             )
-            st.plotly_chart(trend_fig, width="stretch")
+            st.plotly_chart(trend_fig, use_container_width=True)
         else:
             st.info("A transaction timeline will appear when valid date and total_amount fields are available.")
 
@@ -852,7 +949,7 @@ def render_transaction_detection(df):
                 yaxis=dict(gridcolor="#E3E7F0", title=""),
                 margin=dict(l=15, r=15, t=55, b=15),
             )
-            st.plotly_chart(vendor_fig, width="stretch")
+            st.plotly_chart(vendor_fig, use_container_width=True)
         else:
             st.info("Vendor spending comparison will appear when vendor and total_amount fields are available.")
 
@@ -886,7 +983,7 @@ def render_transaction_detection(df):
             yaxis=dict(gridcolor="#E3E7F0", title=""),
             margin=dict(l=15, r=15, t=55, b=15),
         )
-        st.plotly_chart(product_fig, width="stretch")
+        st.plotly_chart(product_fig, use_container_width=True)
 
     if {"quantity", "unit_price"}.issubset(chart_df.columns):
         scatter_df = chart_df.copy()
@@ -920,7 +1017,7 @@ def render_transaction_detection(df):
                 yaxis=dict(gridcolor="#E3E7F0"),
                 margin=dict(l=15, r=15, t=55, b=15),
             )
-            st.plotly_chart(scatter_fig, width="stretch")
+            st.plotly_chart(scatter_fig, use_container_width=True)
             st.caption("Use this view to explore purchasing patterns. Unusual points require context and review.")
 
 
@@ -932,7 +1029,9 @@ def render_transaction_detection(df):
 
     st.divider()
     st.markdown("#### Transaction review queue")
-    flagged = results.loc[results["risk_score"] >= 30].copy()
+    base_flagged = pd.to_numeric(results["risk_score"], errors="coerce").ge(30)
+    rf_flagged = results.get("rf_flag", pd.Series(False, index=results.index)).fillna(False).astype(bool)
+    flagged = results.loc[base_flagged | rf_flagged].copy()
     if flagged.empty:
         st.success("No transactions reached the current review threshold.")
     else:
@@ -983,22 +1082,36 @@ def render_transaction_detection(df):
                 filtered = filtered[pd.to_numeric(filtered["risk_score"], errors="coerce") >= score_floor]
 
         st.caption(f"Showing {len(filtered):,} of {len(flagged):,} transactions in the review queue.")
-        sort_cols = [c for c in ["risk_score", "potential_exposure"] if c in filtered.columns]
+        sort_cols = [c for c in ["hybrid_risk_score", "risk_score", "potential_exposure"] if c in filtered.columns]
         if sort_cols:
             filtered = filtered.sort_values(sort_cols, ascending=False)
 
         preferred = [
             "transaction_id", "date", "vendor_name", "vendor_id",
             "product_name", "product_id", "quantity", "unit_price",
-            "total_amount", "risk_score", "risk_level", "evidence",
-            "potential_exposure", "rule_duplicate_id",
+            "total_amount",
+            # Existing detection scores
+            "risk_score", "risk_level",
+            # Random Forest results
+            "RF anomaly score (%)", "rf_probability", "rf_flag", "hybrid_risk_score",
+            # Evidence and detection signals
+            "evidence", "potential_exposure", "rule_duplicate_id",
             "rule_duplicate_fingerprint", "rule_amount_mismatch",
             "rule_high_product_price", "iqr_flag", "ml_flag",
         ]
         display_cols = [c for c in preferred if c in filtered.columns]
         if not display_cols:
             display_cols = list(filtered.columns)
-        st.dataframe(filtered[display_cols], width="stretch", hide_index=True)
+        if "rf_probability" in filtered.columns:
+            filtered["RF anomaly score (%)"] = (
+                pd.to_numeric(filtered["rf_probability"], errors="coerce") * 100
+            ).round(2)
+            st.caption(
+                "RF score is a model-generated anomaly score, not a confirmed fraud probability."
+            )
+            display_cols = [c for c in preferred if c in filtered.columns]
+
+        st.dataframe(filtered[display_cols], use_container_width=True, hide_index=True)
         st.download_button(
             "Download flagged transaction review queue",
             data=filtered.to_csv(index=False).encode("utf-8-sig"),
@@ -1038,7 +1151,7 @@ def render_transaction_detection(df):
             ),
             key="transaction_investigation_selection",
         )
-        selected = results.iloc[int(selected_row_id)]
+        selected = results.loc[selected_row_id]
 
         # Main transaction context
         detail_a, detail_b, detail_c, detail_d = st.columns(4)
@@ -1079,7 +1192,7 @@ def render_transaction_detection(df):
                     template="plotly_white", font=dict(family="Inter, sans-serif", color="#8697C4"), title_font=dict(family="Space Grotesk, sans-serif", color="#222A3A"), xaxis=dict(gridcolor="#E3E7F0", zerolinecolor="#DCE2F0"), yaxis=dict(gridcolor="#E3E7F0", zerolinecolor="#DCE2F0"), paper_bgcolor="#FFFFFF",
                     plot_bgcolor="#FFFFFF", showlegend=False,
                 )
-                st.plotly_chart(price_fig, width="stretch")
+                st.plotly_chart(price_fig, use_container_width=True)
             else:
                 st.info("A product-level price baseline is unavailable for this record. Check that product IDs and unit prices are present and that enough peer records exist.")
 
@@ -1107,7 +1220,7 @@ def render_transaction_detection(df):
                     template="plotly_white", font=dict(family="Inter, sans-serif", color="#8697C4"), title_font=dict(family="Space Grotesk, sans-serif", color="#222A3A"), xaxis=dict(gridcolor="#E3E7F0", zerolinecolor="#DCE2F0"), yaxis=dict(gridcolor="#E3E7F0", zerolinecolor="#DCE2F0"), paper_bgcolor="#FFFFFF",
                     plot_bgcolor="#FFFFFF", showlegend=False,
                 )
-                st.plotly_chart(quantity_fig, width="stretch")
+                st.plotly_chart(quantity_fig, use_container_width=True)
             else:
                 st.info("A product-level quantity baseline is unavailable for this record. Check that product IDs and quantities are present and that enough peer records exist.")
 
@@ -1121,6 +1234,7 @@ def render_transaction_detection(df):
             ("iqr_price_flag", "Product-relative price IQR signal", "The price deviation is outside the statistical IQR range."),
             ("iqr_quantity_flag", "Product-relative quantity IQR signal", "The quantity deviation is outside the statistical IQR range."),
             ("ml_flag", "Isolation Forest signal", "The combination of product-relative price and quantity features was unusual compared with the dataset."),
+            ("rf_flag", "Random Forest pattern match", "The model found a pattern similar to records provisionally flagged by the existing rules and anomaly detectors. This is a review signal, not confirmation of leakage."),
         ]
         active_signals = [item for item in signal_explanations if bool(selected.get(item[0], False))]
         if active_signals:
@@ -1129,10 +1243,15 @@ def render_transaction_detection(df):
         else:
             st.info("This record entered the review queue through the combined prioritisation score, but no individual hard signal is marked. Review its component scores below.")
 
-        score_cols = st.columns(3)
+        score_cols = st.columns(4)
         score_cols[0].metric("Business-rule score", f"{float(selected.get('rule_score', 0)):.0f}")
         score_cols[1].metric("IQR score", f"{float(selected.get('iqr_score', 0)):.0f}")
         score_cols[2].metric("Isolation Forest score", f"{float(selected.get('ml_anomaly_score', 0)):.0f}")
+        rf_probability = pd.to_numeric(pd.Series([selected.get("rf_probability", np.nan)]), errors="coerce").iloc[0]
+        score_cols[3].metric(
+            "RF anomaly score",
+            f"{float(rf_probability) * 100:.1f}/100" if pd.notna(rf_probability) else "Unavailable"
+        )
 
         if str(selected.get("evidence", "")).strip():
             st.info(str(selected["evidence"]))
@@ -1143,14 +1262,16 @@ def render_transaction_detection(df):
             detail_record = selected.drop(labels=["original_row_index"], errors="ignore")
             st.dataframe(
                 detail_record.to_frame(name="Value"),
-                width="stretch",
+                use_container_width=True,
             )
 
     with st.expander("How the risk score works"):
         st.write(metadata.get("score_semantics", "Scores are prioritisation signals."))
         st.write(
-            "The engine combines business-rule severity, IQR outlier signals and "
-            "Isolation Forest anomaly ranking. Duplicate IDs, duplicate transaction "
+            "The engine combines business-rule severity, IQR outlier signals, "
+            "Isolation Forest anomaly ranking and (when trained) Random Forest predictions. "
+            "The hybrid score is a prioritisation score, not a calibrated probability. "
+            "Duplicate IDs, duplicate transaction "
             "fingerprints and arithmetic mismatches receive a minimum critical-priority "
             "score so that an ML result cannot cancel a clear rule-based discrepancy."
         )
@@ -1168,74 +1289,63 @@ def render_transaction_detection(df):
     # INVENTORY RECONCILIATION + CROSS-MODULE CONTEXT
     # --------------------------------------------------
     st.divider()
-    st.markdown("#### Inventory reconciliation")
-    st.caption(
-        "Optionally upload a stock register to compare expected and recorded closing stock, "
-        "identify receiving shortfalls, and link inventory findings to transaction activity."
-    )
-    inventory_file = st.file_uploader(
-        "Upload supporting inventory data (CSV or XLSX)",
-        type=["csv", "xlsx"],
-        key="supporting_inventory_upload",
-    )
+    with st.expander("Inventory reconciliation", expanded=False):
+        inventory_required = {
+            "opening_stock", "received_quantity", "sold_quantity", "closing_stock"
+        }
+        if inventory_required.issubset(df.columns):
+            try:
+                inventory_results, inventory_summary = reconcile_inventory(df)
+                inventory_results = add_transaction_context(
+                    inventory_results,
+                    transactions=df,
+                    detection_results=results,
+                )
 
-    if inventory_file is not None:
-        try:
-            if inventory_file.name.lower().endswith(".csv"):
-                inventory_df = pd.read_csv(inventory_file)
-            else:
-                inventory_df = pd.read_excel(inventory_file)
+                inv_a, inv_b, inv_c, inv_d = st.columns(4)
+                inv_a.metric("Products checked", f"{inventory_summary['products']:,}")
+                inv_b.metric("Products for review", f"{inventory_summary['flagged_products']:,}")
+                inv_c.metric("Stock mismatches", f"{inventory_summary['stock_mismatches']:,}")
+                inv_d.metric("Receiving shortfalls", f"{inventory_summary['receiving_shortfalls']:,}")
 
-            inventory_results, inventory_summary = reconcile_inventory(inventory_df)
-            inventory_results = add_transaction_context(
-                inventory_results,
-                transactions=df,
-                detection_results=results,
-            )
-
-            inv_a, inv_b, inv_c, inv_d = st.columns(4)
-            inv_a.metric("Products checked", f"{inventory_summary['products']:,}")
-            inv_b.metric("Products for review", f"{inventory_summary['flagged_products']:,}")
-            inv_c.metric("Stock mismatches", f"{inventory_summary['stock_mismatches']:,}")
-            inv_d.metric("Receiving shortfalls", f"{inventory_summary['receiving_shortfalls']:,}")
-
-            st.dataframe(
-                inventory_results.sort_values("risk_score", ascending=False),
-                width="stretch",
-                hide_index=True,
-            )
-
-            if "linked_transaction_count" in inventory_results.columns:
-                st.markdown("**Cross-module product activity**")
-                context_cols = [
-                    col for col in [
-                        "product_id", "product_name", "linked_transaction_count",
-                        "linked_transaction_value", "linked_flagged_transactions",
-                        "risk_level", "evidence"
-                    ] if col in inventory_results.columns
-                ]
                 st.dataframe(
-                    inventory_results[context_cols].sort_values(
-                        "linked_flagged_transactions" if "linked_flagged_transactions" in context_cols else "linked_transaction_count",
-                        ascending=False,
-                    ),
-                    width="stretch",
+                    inventory_results.sort_values("risk_score", ascending=False),
+                    use_container_width=True,
                     hide_index=True,
                 )
 
-            st.download_button(
-                "Download inventory reconciliation report",
-                inventory_results.to_csv(index=False).encode("utf-8-sig"),
-                file_name="leakguard_inventory_reconciliation.csv",
-                mime="text/csv",
-                key="download_inventory_reconciliation",
-            )
-            st.caption(inventory_summary["score_semantics"])
-        except Exception as error:
-            st.error(f"Inventory reconciliation could not run: {error}")
+                if "linked_transaction_count" in inventory_results.columns:
+                    st.markdown("**Cross-module product activity**")
+                    context_cols = [
+                        col for col in [
+                            "product_id", "product_name", "linked_transaction_count",
+                            "linked_transaction_value", "linked_flagged_transactions",
+                            "risk_level", "evidence"
+                        ] if col in inventory_results.columns
+                    ]
+                    st.dataframe(
+                        inventory_results[context_cols].sort_values(
+                            "linked_flagged_transactions" if "linked_flagged_transactions" in context_cols else "linked_transaction_count",
+                            ascending=False,
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.download_button(
+                    "Download inventory reconciliation report",
+                    inventory_results.to_csv(index=False).encode("utf-8-sig"),
+                    file_name="leakguard_inventory_reconciliation.csv",
+                    mime="text/csv",
+                    key="download_inventory_reconciliation",
+                )
+                st.caption(inventory_summary["score_semantics"])
+            except Exception as error:
+                st.error(f"Inventory reconciliation could not run: {error}")
+        else:
             st.info(
-                "Required columns: opening_stock, received_quantity, sold_quantity, "
-                "and closing_stock. Purchased quantity and wastage are optional."
+                "Inventory checks appear automatically when this uploaded dataset includes "
+                "opening_stock, received_quantity, sold_quantity and closing_stock columns."
             )
 
 
@@ -1247,13 +1357,50 @@ def render_fdi_intelligence(df):
         "These are investment statistics, not transaction-level fraud records."
     )
 
+    year_columns = [c for c in df.columns if re.fullmatch(r"(?:19|20)\d{2}(?:\.0)?", str(c).strip())]
+    country_col = next((c for c in ("country_name", "country", "name") if c in df.columns), None)
+    if country_col and len(year_columns) >= 3:
+        keep = [country_col] + (["country_code"] if "country_code" in df.columns else []) + year_columns
+        long_fdi = df[keep].melt(id_vars=[c for c in keep if c not in year_columns], value_vars=year_columns, var_name="year", value_name="net_inflows_usd")
+        long_fdi["year"] = pd.to_numeric(long_fdi["year"].astype(str).str.replace(".0", "", regex=False), errors="coerce")
+        long_fdi["net_inflows_usd"] = pd.to_numeric(long_fdi["net_inflows_usd"], errors="coerce")
+        long_fdi = long_fdi.dropna(subset=["year", "net_inflows_usd"]).rename(columns={country_col: "country"})
+        if long_fdi.empty:
+            st.warning("No usable country/year FDI values were found.")
+            st.dataframe(df, use_container_width=True, hide_index=True)
+            return
+        latest_year = int(long_fdi["year"].max())
+        latest = long_fdi[long_fdi["year"] == latest_year].sort_values("net_inflows_usd", ascending=False)
+        top = latest.iloc[0]
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Countries / economies", f"{long_fdi['country'].nunique():,}")
+        m2.metric("Latest available year", str(latest_year))
+        m3.metric("Largest reported inflow", str(top["country"]))
+        m4.metric("Largest inflow (USD)", f"${float(top['net_inflows_usd']):,.0f}")
+        st.caption("This is country-level FDI macroeconomic data, not transaction-level activity; a financial leakage risk score is not applicable.")
+        left, right = st.columns([1.35, 1])
+        with left:
+            chart_latest = latest.head(12).sort_values("net_inflows_usd")
+            fig = px.bar(chart_latest, x="net_inflows_usd", y="country", orientation="h", title=f"Top reported inflows — {latest_year}", labels={"net_inflows_usd": "Net inflows (current US$)", "country": "Economy"})
+            fig.update_layout(template="plotly_white")
+            st.plotly_chart(fig, use_container_width=True)
+        with right:
+            trend = long_fdi.groupby("year", as_index=False)["net_inflows_usd"].sum()
+            fig = px.line(trend, x="year", y="net_inflows_usd", markers=True, title="Sum of reported economies by year", labels={"net_inflows_usd": "Net inflows (current US$)", "year": "Year"})
+            fig.update_layout(template="plotly_white")
+            st.plotly_chart(fig, use_container_width=True)
+        with st.expander("View extracted country/year data"):
+            st.dataframe(long_fdi, use_container_width=True, hide_index=True)
+        st.download_button("Download FDI analysis data", data=long_fdi.to_csv(index=False).encode("utf-8-sig"), file_name="leakguard_fdi_timeseries.csv", mime="text/csv", key="download_fdi_timeseries")
+        return
+
     required = {"name", "cumulative_usd_million"}
     if not required.issubset(df.columns):
         st.error(
             "This FDI table is missing required columns: "
             + ", ".join(sorted(required - set(df.columns)))
         )
-        st.dataframe(df, width="stretch", hide_index=True)
+        st.dataframe(df, use_container_width=True, hide_index=True)
         return
 
     fdi = df.copy()
@@ -1313,7 +1460,7 @@ def render_fdi_intelligence(df):
             yaxis=dict(gridcolor="#E3E7F0", zerolinecolor="#DCE2F0"),
             margin=dict(l=10, r=15, t=45, b=10)
         )
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, use_container_width=True)
 
     with right:
         st.markdown("#### Share of listed FDI")
@@ -1343,13 +1490,13 @@ def render_fdi_intelligence(df):
                 margin=dict(l=10, r=10, t=45, b=10),
                 legend_title_text=""
             )
-            st.plotly_chart(fig, width="stretch")
+            st.plotly_chart(fig, use_container_width=True)
             st.caption("Chart shows the largest listed shares; smaller entries may be omitted.")
         else:
             st.info("Share percentage is not available in this table.")
 
     with st.expander("View reconstructed country-level FDI data", expanded=True):
-        st.dataframe(fdi, width="stretch", hide_index=True)
+        st.dataframe(fdi, use_container_width=True, hide_index=True)
 
     st.download_button(
         "Download FDI intelligence report",
@@ -1413,7 +1560,7 @@ def render_overview(df, dataset_type):
                 paper_bgcolor="#FFFFFF",
                 plot_bgcolor="#FFFFFF"
             )
-            st.plotly_chart(fig, width="stretch")
+            st.plotly_chart(fig, use_container_width=True)
 
         with right:
             stats = report.get("statistics", {}).get(selected)
@@ -1426,7 +1573,7 @@ def render_overview(df, dataset_type):
                         columns=["Measure", "Value"]
                     ),
                     hide_index=True,
-                    width="stretch"
+                    use_container_width=True
                 )
 
     if report.get("correlations") is not None:
@@ -1445,7 +1592,7 @@ def render_overview(df, dataset_type):
             plot_bgcolor="#FFFFFF"
         )
 
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, use_container_width=True)
 
     if report.get("outliers"):
         st.subheader("Potential statistical outliers")
@@ -1453,7 +1600,7 @@ def render_overview(df, dataset_type):
         outlier_df = pd.DataFrame(report["outliers"]).T
         outlier_df.index.name = "Column"
 
-        st.dataframe(outlier_df, width="stretch")
+        st.dataframe(outlier_df, use_container_width=True)
 
     # --------------------------------------------------
     # DATA QUALITY & CATEGORY OVERVIEW
@@ -1486,7 +1633,7 @@ def render_overview(df, dataset_type):
                 yaxis=dict(gridcolor="#E3E7F0"),
                 margin=dict(l=15, r=15, t=55, b=15),
             )
-            st.plotly_chart(missing_fig, width="stretch")
+            st.plotly_chart(missing_fig, use_container_width=True)
         else:
             st.success("No missing values were found in the uploaded dataset.")
 
@@ -1527,7 +1674,7 @@ def render_overview(df, dataset_type):
                 yaxis=dict(gridcolor="#E3E7F0"),
                 margin=dict(l=15, r=15, t=55, b=15),
             )
-            st.plotly_chart(category_fig, width="stretch")
+            st.plotly_chart(category_fig, use_container_width=True)
         else:
             st.info("A category chart will appear when the dataset contains suitable categorical fields.")
 
@@ -1600,7 +1747,7 @@ def render_suspicious_patterns(df, dataset_type):
         # Avoid overwhelming the screen with a huge table
         st.dataframe(
             result_df.head(100),
-            width="stretch",
+            use_container_width=True,
             hide_index=True
         )
 
@@ -1621,8 +1768,15 @@ def render_suspicious_patterns(df, dataset_type):
 
 st.markdown("""
 <div class="hero">
-    <div class="section-label">FINANCIAL INTELLIGENCE COMMAND CENTRE</div>
-    <h1>LEAKGUARD AI <span style="color:#3D52A0;">//</span> SYSTEM OVERVIEW</h1>
+    <div class="hero-top">
+        <div class="section-label"><span class="pulse"></span>FINANCIAL INTELLIGENCE COMMAND CENTRE</div>
+        <div class="chip-row">
+            <span class="chip chip-green">● AI ENGINE ONLINE</span>
+            <span class="chip chip-orange">HYBRID DETECTION</span>
+            <span class="chip">RULES · IQR · ISOLATION · RF</span>
+        </div>
+    </div>
+    <h1>LEAKGUARD AI <span class="accent"></span> </h1>
     <p>
         Monitor financial activity, detect potential leakage,
         investigate anomalies and turn business data into actionable intelligence.
@@ -1636,24 +1790,19 @@ st.markdown("""
 # --------------------------------------------------
 
 st.markdown("### DATA INGESTION")
-st.caption(
-    "Import transaction, vendor, inventory or supporting business data. "
-    "Supported formats: CSV, Excel workbook (XLSX), and PDF."
-)
+st.caption("Upload one dataset to analyse.")
 
 uploaded_file = st.file_uploader(
-    "Choose a file",
-    type=["csv", "xlsx", "pdf"],
+    "Choose your dataset",
+    type=SUPPORTED_TYPES,
     accept_multiple_files=False,
-    key="main_upload"
+    key="main_upload",
+    help="Supported formats: CSV, XLSX, PDF, DOCX and JSON."
 )
 
 
 if not uploaded_file:
-    st.info(
-        "Your workspace is ready. Upload a CSV, XLSX or PDF "
-        "to start analysing."
-    )
+    st.info("Upload one dataset to get started.")
 
     st.markdown("#### What LeakGuard can analyse")
 
@@ -1701,7 +1850,7 @@ for message in extraction.get("messages", []):
     st.caption(message)
 
 if extraction.get("text"):
-    with st.expander("View extracted PDF text"):
+    with st.expander("View extracted text"):
         st.text(extraction["text"][:12000])
 
 tables = extraction.get("tables", [])
@@ -1724,9 +1873,12 @@ table_names = [
 ]
 
 if len(tables) > 1:
+    preferred_indices = [i for i, name in enumerate(table_names) if not any(x in name.lower() for x in ("metadata", "readme", "notes"))]
+    default_table = preferred_indices[0] if preferred_indices else 0
     selected_table = st.selectbox(
         "Select a sheet or table to analyse",
         range(len(tables)),
+        index=default_table,
         format_func=lambda i: table_names[i]
     )
 else:
@@ -1737,7 +1889,10 @@ df = prepare_dataframe(tables[selected_table]["data"])
 if df.empty:
     st.warning("The selected table contains no usable data.")
     st.stop()
-
+# Random Forest uses this same upload. If ground-truth labels exist, it uses them;
+# otherwise the engine builds conservative provisional labels from detector consensus.
+label_columns = {"leakage_label", "is_leakage", "confirmed_leakage", "label"}
+labelled_df = df.copy() if label_columns.intersection(df.columns) else None
 
 # --------------------------------------------------
 # CLASSIFICATION
@@ -1790,7 +1945,7 @@ p2.metric("Columns", f"{len(df.columns):,}")
 p3.metric("File format", extraction["file_type"].upper())
 
 with st.expander("View uploaded data", expanded=True):
-    st.dataframe(df.head(100), width="stretch")
+    st.dataframe(df.head(100), use_container_width=True)
 
 
 # --------------------------------------------------
@@ -1800,7 +1955,7 @@ with st.expander("View uploaded data", expanded=True):
 st.divider()
 
 if active_mode == "Financial Leakage Intelligence":
-    render_transaction_detection(df)
+    render_transaction_detection(df, labelled_df)
 
 elif active_mode == "FDI Intelligence":
     render_fdi_intelligence(df)
